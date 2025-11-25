@@ -1,3 +1,5 @@
+import os
+
 import numpy as np
 import librosa
 import soundfile as sf
@@ -233,6 +235,82 @@ def build_fade_curves(L, mode="equal_power", shape=1.0):
 
     return fade_in.astype(np.float32), fade_out.astype(np.float32)
 
+def automix_split_files(path1, path2, output_dir, prefix="mix"):
+    track1 = analyze_track(path1)
+    track2 = analyze_track(path2, target_sr=track1["sr"])
+
+    overlap = 12.0
+    t1, t2, eff = choose_mix_points_back_front(
+        track1, track2,
+        overlap_sec=overlap,
+        search_window_sec=60.0,
+        step_sec=1.0
+    )
+
+    # ===== 실제 믹싱 =====
+    y1 = track1["y"]; y2 = track2["y"]; sr = track1["sr"]
+
+    L = int(eff * sr)
+    s1 = int(t1 * sr)
+    s2 = int(t2 * sr)
+
+    if s1 + L > len(y1): L = len(y1) - s1
+    if s2 + L > len(y2): L = min(L, len(y2) - s2)
+    L = max(1, L)
+
+    seg1 = y1[s1:s1 + L]
+
+    tempo1 = track1["tempo"]
+    tempo2 = track2["tempo"]
+    raw_rate = tempo1 / tempo2 if tempo2 > 0 else 1
+    rate = limit_rate(raw_rate, tempo1, tempo2)
+
+    orig_len = int(L * rate)
+    orig_len = max(1, min(orig_len, len(y2) - s2))
+    seg2_src = y2[s2:s2 + orig_len]
+
+    try:
+        seg2_stretch = librosa.effects.time_stretch(y=seg2_src, rate=rate)
+        if len(seg2_stretch) > L:
+            seg2 = seg2_stretch[:L]
+        else:
+            seg2 = np.pad(seg2_stretch, (0, L - len(seg2_stretch)))
+    except Exception:
+        seg2 = np.pad(seg2_src, (0, max(0, L - len(seg2_src))))[:L]
+
+    fade_in, fade_out = build_fade_curves(L, mode="equal_power", shape=1.2)
+    fade_out = fade_out ** 0.5
+
+    mix_segment = seg1 * fade_out + seg2 * fade_in
+
+    # ===== 여기서 하나의 파일로 합치지 않고 나눔 =====
+
+    # 1) 1번 곡 앞부분
+    head1 = y1[:s1]
+
+    # 2) 믹스 구간(M)
+    mix_seg = mix_segment
+
+    # 3) 2번 곡 뒷부분
+    tail2 = y2[s2 + orig_len:]
+
+    # 파일 저장
+    head_path = os.path.join(output_dir, f"{prefix}_1_head.mp3")
+    mix_path  = os.path.join(output_dir, f"{prefix}_mix.mp3")
+    tail_path = os.path.join(output_dir, f"{prefix}_2_tail.mp3")
+
+    sf.write(head_path, head1, sr)
+    sf.write(mix_path, mix_seg, sr)
+    sf.write(tail_path, tail2, sr)
+
+    return {
+        "head": head_path,
+        "mix": mix_path,
+        "tail": tail_path,
+        "t1": t1,
+        "t2": t2,
+        "overlap": eff
+    }
 
 ############################################################
 # 7. 자동믹스 실행 함수 (Flask에서 사용)

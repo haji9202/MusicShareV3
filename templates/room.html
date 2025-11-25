@@ -1,11 +1,10 @@
+<!-- templates/room.html -->
 <!DOCTYPE html>
 <html>
 <head>
     <meta charset="utf-8">
     <title>Room {{code}}</title>
-
-    <!-- CSS -->
-    <link rel="stylesheet" href="/static/room.css">
+    <link rel="stylesheet" href="{{ url_for('static', filename='room.css') }}">
 </head>
 <body>
 
@@ -39,15 +38,14 @@
             <div class="controls-row">
                 <div class="left-controls">
                     <button id="playPauseBtn" class="btn-icon btn-secondary">⏵</button>
-                    <!-- 🔊 새로 추가된 UI -->
-                    <button id="muteBtn" class="btn-icon btn-secondary">🔈</button>
+                    <button id="muteBtn" class="btn-icon btn-secondary">🔊</button>
                     <input id="volumeBar" type="range" min="0" max="1" step="0.01" value="1" class="volume-slider">
                 </div>
 
                 <div class="right-controls">
                 {% if role == "host" %}
-                    <button class="btn" onclick="loadSongUI()">LOAD</button>
-                    <button class="btn" onclick="autoMixUI()">AUTOMIX</button>
+                    <button id="loadBtn" class="btn">LOAD</button>
+                    <button id="automixBtn" class="btn btn-secondary">AUTOMIX OFF</button>
                 {% endif %}
                 </div>
             </div>
@@ -59,29 +57,29 @@
                 <label>URL</label>
                 <input id="url" type="text" placeholder="YouTube URL 입력">
             </div>
-            <div class="row">
-                <label>AutoMix URL</label>
-                <input id="url2" type="text" placeholder="AutoMix할 다른 URL">
-            </div>
         </div>
         {% else %}
         <div class="guest-overlay">호스트 조작을 따르는 중...</div>
         {% endif %}
 
+        <div class="playlist-block">
+            <div class="playlist-title">플레이리스트</div>
+            <ul id="playlist"></ul>
+        </div>
+
         <div class="click-hint">게스트는 화면을 한 번 클릭해야 소리가 재생됩니다.</div>
+        <div id="loadingLabel" class="loading-label" style="display:none;">로딩 중...</div>
 
     </div>
 </div>
 
 <audio id="player"></audio>
 
-<!-- JS -->
 <script>
-let ROOM_CODE = "{{code}}";
-let ROLE = "{{role}}";
-let HOST_TOKEN = "{{token}}".trim();
+    const ROOM_CODE = "{{code}}";
+    const ROLE = "{{role}}";
 </script>
-<script src="/static/room.js"></script>
+<script src="{{ url_for('static', filename='room.js') }}"></script>
 
 </body>
 </html>

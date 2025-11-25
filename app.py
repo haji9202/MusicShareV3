@@ -1,20 +1,18 @@
 import os
 import uuid
 import time
-import datetime
-from threading import Lock
-from functools import wraps
+from threading import Lock, Thread
 
 from flask import (
     Flask, request, jsonify, send_file, render_template,
-    redirect, url_for
+    session, redirect, url_for
 )
+
 from yt_dlp import YoutubeDL
-from automix import automix_two_files
-import jwt
+from automix import automix_split_files   # ★ 통합 버전만 사용
 
 app = Flask(__name__)
-app.secret_key = "CHANGE_THIS_FLASK_SECRET"
+app.secret_key = "CHANGE_THIS"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -23,25 +21,29 @@ os.makedirs(DATA_DIR, exist_ok=True)
 ROOMS = {}
 ROOM_LOCK = Lock()
 
-# JWT 설정
-JWT_SECRET = "CHANGE_THIS_JWT_SECRET"
-JWT_ALGO = "HS256"
 
+# ===========================
+# 유틸
+# ===========================
 
-# 유틸 함수
 def generate_room_code():
     return uuid.uuid4().hex[:6].upper()
+
+
+def run_async(func, *args, **kwargs):
+    t = Thread(target=func, args=args, kwargs=kwargs, daemon=True)
+    t.start()
 
 
 def download_audio(url: str, room_code: str, name: str) -> str:
     room_dir = os.path.join(DATA_DIR, room_code)
     os.makedirs(room_dir, exist_ok=True)
 
-    out = os.path.join(room_dir, f"{name}.%(ext)s")
+    outtmpl = os.path.join(room_dir, f"{name}.%(ext)s")
 
     ydl_opts = {
         "format": "bestaudio/best",
-        "outtmpl": out,
+        "outtmpl": outtmpl,
         "quiet": True,
         "postprocessors": [{
             "key": "FFmpegExtractAudio",
@@ -49,9 +51,11 @@ def download_audio(url: str, room_code: str, name: str) -> str:
             "preferredquality": "192",
         }],
     }
+
     with YoutubeDL(ydl_opts) as ydl:
         ydl.extract_info(url, download=True)
-        return os.path.join(room_dir, f"{name}.mp3")
+
+    return os.path.join(room_dir, f"{name}.mp3")
 
 
 def create_room():
@@ -60,11 +64,13 @@ def create_room():
         ROOMS[code] = {
             "code": code,
             "current_file": None,
-            "version": 0,          # 파일이 바뀔 때만 증가
-            "seek_version": 0,     # SEEK할 때만 증가
+            "version": 0,
             "is_playing": False,
             "position": 0.0,
             "last_update": time.time(),
+            "playlist": [],
+            "is_loading": False,
+            "automix_enabled": False,
         }
     return code
 
@@ -76,67 +82,147 @@ def get_room(code):
 
 def update_room(code, **kwargs):
     with ROOM_LOCK:
-        if code not in ROOMS:
+        room = ROOMS.get(code)
+        if not room:
             return
 
-        room = ROOMS[code]
+        file_changed = False
 
-        # 파일 변경 여부 체크
         if "current_file" in kwargs:
             if room.get("current_file") != kwargs["current_file"]:
-                room["version"] += 1
+                file_changed = True
 
-        # SEEK 체크
-        if kwargs.get("seek") is True:
-            room["seek_version"] += 1
+        room.update(kwargs)
 
-        # 나머지 상태 업데이트
-        for k, v in kwargs.items():
-            if k != "seek":
-                room[k] = v
+        # ★ 플레이리스트 비었으면 초기화
+        if isinstance(room.get("playlist"), list) and len(room["playlist"]) == 0:
+            room["current_file"] = None
+            room["is_playing"] = False
+            room["position"] = 0.0
+            room["version"] += 1   # 파일 변경 알림
+            room["last_update"] = time.time()
+            return
+
+        if file_changed:
+            room["version"] += 1
 
         room["last_update"] = time.time()
 
 
-# JWT 함수
-def create_host_token(room_code: str) -> str:
-    payload = {
-        "room": room_code,
-        "role": "host",
-        "exp": datetime.datetime.utcnow() + datetime.timedelta(days=3),
-    }
-    token = jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGO)
-    return token if isinstance(token, str) else token.decode()
 
+# ==========================================
+# ★ 통합 자동 믹스 엔진
+# ==========================================
 
-def verify_token(token: str):
-    if not token:
-        return None
+def automix_apply(code, fileA, fileB, initial=False):
+    room = get_room(code)
+    if not room:
+        return
+
+    update_room(code, is_loading=True)
+
+    room_dir = os.path.join(DATA_DIR, code)
+    os.makedirs(room_dir, exist_ok=True)
+
+    prefix = "initmix" if initial else f"mix_{int(time.time())}"
+
     try:
-        return jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGO])
-    except:
-        return None
+        result = automix_split_files(fileA, fileB, room_dir, prefix=prefix)
+    except Exception as e:
+        print("AUTOMIX ERROR:", e)
+        update_room(code, is_loading=False)
+        return
+
+    head = result["head"]
+    mix = result["mix"]
+    tail = result["tail"]
+
+    old_pl = list(room.get("playlist", []))
+
+    # -------------------------
+    # CASE 1: 초기 2곡 믹스
+    # -------------------------
+    if initial:
+        new_pl = [head, mix, tail] + old_pl[2:]
+
+    # -------------------------
+    # CASE 2: 연속 믹스 (N→N+1)
+    # -------------------------
+    else:
+        if fileA not in old_pl or fileB not in old_pl:
+            update_room(code, is_loading=False)
+            return
+
+        idxA = old_pl.index(fileA)
+        idxB = old_pl.index(fileB)
+
+        # fileA~fileB 구간 제거
+        new_pl = old_pl[:idxA+1] + old_pl[idxB+1:]
+
+        # fileA 뒤에 head/mix/tail 삽입
+        new_pl = new_pl[:idxA+1] + [head, mix, tail] + new_pl[idxA+1:]
+
+        # mix 파일 자동정리: 더 이상 playlist에 없는 것만 삭제
+        leftovers = [
+            p for p in old_pl
+            if ("mix_" in p or "initmix" in p) and p not in new_pl
+        ]
+        for p in leftovers:
+            try:
+                os.remove(p)
+            except:
+                pass
+
+    update_room(
+        code,
+        current_file=head,
+        playlist=new_pl,
+        position=0.0,
+        is_loading=False
+    )
 
 
-def host_required(f):
-    @wraps(f)
-    def wrapper(*args, **kwargs):
-        auth_header = request.headers.get("Authorization", "")
-        token = auth_header.replace("Bearer ", "").strip()
-        data = verify_token(token)
+# ============================
+# 백그라운드 LOAD
+# ============================
 
-        if not data or data.get("role") != "host":
-            return jsonify({"error": "host only"}), 403
+def load_worker(code, url):
+    try:
+        file_path = download_audio(url, code, f"track_{int(time.time())}")
+    except Exception as e:
+        print("DOWNLOAD ERROR:", e)
+        update_room(code, is_loading=False)
+        return
 
-        room_code = kwargs.get("code")
-        if data.get("room") != room_code:
-            return jsonify({"error": "host only"}), 403
+    room = get_room(code)
+    if not room:
+        return
 
-        return f(*args, **kwargs)
-    return wrapper
+    playlist = list(room["playlist"])
+    playlist.append(file_path)
+
+    kwargs = {
+        "playlist": playlist,
+        "is_loading": False
+    }
+
+    # 첫 트랙
+    if room["current_file"] is None:
+        kwargs["current_file"] = file_path
+        kwargs["position"] = 0.0
+
+    update_room(code, **kwargs)
+
+    # ★ 오토믹스 ON + 2곡일 때 → 초기 믹스 수행
+    room = get_room(code)
+    if room["automix_enabled"] and len(room["playlist"]) == 2:
+        run_async(automix_apply, code, room["playlist"][0], room["playlist"][1], True)
 
 
-# Routes
+# ============================
+# ROUTES
+# ============================
+
 @app.route("/")
 def landing():
     return render_template("landing.html")
@@ -145,13 +231,16 @@ def landing():
 @app.route("/host")
 def host():
     room = create_room()
-    token = create_host_token(room)
-    return redirect(url_for("room_page", code=room, token=token))
+    session["role"] = "host"
+    session["room"] = room
+    return redirect(url_for("room_page", code=room))
 
 
 @app.route("/join", methods=["POST"])
 def join():
     code = request.form.get("code", "").upper().strip()
+    session["role"] = "guest"
+    session["room"] = code
     return redirect(url_for("room_page", code=code))
 
 
@@ -160,18 +249,14 @@ def room_page(code):
     room = get_room(code)
     if not room:
         return "존재하지 않는 방", 404
-
-    token = request.args.get("token", "")
-    data = verify_token(token)
-
-    role = "guest"
-    if data and data.get("role") == "host" and data.get("room") == code:
-        role = "host"
-
-    return render_template("room.html", code=code, role=role, token=token)
+    role = session.get("role", "guest")
+    return render_template("room.html", code=code, role=role)
 
 
-# API
+# ============================
+# API – 상태
+# ============================
+
 @app.route("/api/state/<code>")
 def api_state(code):
     room = get_room(code)
@@ -181,57 +266,120 @@ def api_state(code):
 
 
 @app.route("/api/set_state/<code>", methods=["POST"])
-@host_required
 def api_set_state(code):
+    role = session.get("role", "guest")
+    if role != "host":
+        return jsonify({"error": "host only"}), 403
+
     data = request.json or {}
-    update_room(code, **data)
+    allowed = {k: data[k] for k in ("position", "is_playing", "current_file") if k in data}
+
+    if "current_file" in allowed:
+        room = get_room(code)
+        if room:
+            old_pl = list(room["playlist"])
+            new_file = allowed["current_file"]
+            prev = room["current_file"]
+
+            new_pl = [p for p in old_pl if p != prev]
+            if new_file not in new_pl:
+                new_pl.insert(0, new_file)
+            allowed["playlist"] = new_pl
+
+    update_room(code, **allowed)
     return jsonify({"ok": True})
 
+
+# ============================
+# LOAD API
+# ============================
 
 @app.route("/api/load/<code>", methods=["POST"])
-@host_required
 def api_load(code):
+    role = session.get("role", "guest")
+    if role != "host":
+        return jsonify({"error": "host only"}), 403
+
     url = (request.json or {}).get("url")
     if not url:
         return jsonify({"error": "no url"}), 400
 
-    file_path = download_audio(url, code, "current")
-    update_room(code, current_file=file_path, position=0.0, is_playing=False, seek=True)
+    update_room(code, is_loading=True)
+    run_async(load_worker, code, url)
+
     return jsonify({"ok": True})
 
+
+# ============================
+# AUTOMIX TOGGLE
+# ============================
 
 @app.route("/api/automix/<code>", methods=["POST"])
-@host_required
-def api_automix(code):
-    url = (request.json or {}).get("url")
-    if not url:
-        return jsonify({"error": "no url"}), 400
+def api_automix_toggle(code):
+    role = session.get("role", "guest")
+    if role != "host":
+        return jsonify({"error": "host only"}), 403
 
     room = get_room(code)
-    if not room or not room["current_file"]:
-        return jsonify({"error": "no current track"}), 400
+    if not room:
+        return jsonify({"error": "no room"}), 404
 
-    first = room["current_file"]
-    second = download_audio(url, code, "second")
+    new_state = not room["automix_enabled"]
+    update_room(code, automix_enabled=new_state)
 
-    room_dir = os.path.join(DATA_DIR, code)
-    output = os.path.join(room_dir, "automix.mp3")
+    # 처음 ON 했는데 playlist가 이미 2곡 → 바로 초기믹스
+    room = get_room(code)
+    if new_state and len(room["playlist"]) == 2:
+        run_async(automix_apply, code, room["playlist"][0], room["playlist"][1], True)
 
-    automix_two_files(first, second, output)
+    return jsonify({"automix_enabled": new_state})
 
-    update_room(code, current_file=output, position=0.0, is_playing=False, seek=True)
-    return jsonify({"ok": True})
 
+# ============================
+# 스트리밍
+# ============================
 
 @app.route("/stream/<code>")
 def stream_audio(code):
     room = get_room(code)
-    if not room or not room["current_file"]:
+    if not room:
+        return "no room", 404
+
+    file_param = request.args.get("file")
+
+    # 프리로드 등 특정 파일 직접 요청
+    if file_param and os.path.exists(file_param):
+        return send_file(file_param, mimetype="audio/mpeg")
+
+    # 기존: current_file 요청
+    if not room.get("current_file"):
         return "no file", 404
+
     return send_file(room["current_file"], mimetype="audio/mpeg")
 
 
-# 실행
+
+# ============================
+# 연속 믹스 API
+# ============================
+
+@app.route("/api/automix_next/<code>", methods=["POST"])
+def api_automix_next(code):
+    role = session.get("role", "guest")
+    if role != "host":
+        return jsonify({"error": "host only"}), 403
+
+    data = request.json or {}
+    fileA = data.get("fileA")
+    fileB = data.get("fileB")
+
+    run_async(automix_apply, code, fileA, fileB, False)
+
+    return jsonify({"ok": True})
+
+
+# ============================
+
 if __name__ == "__main__":
     app.run(
         host="0.0.0.0",
