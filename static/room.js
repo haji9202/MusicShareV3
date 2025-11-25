@@ -146,25 +146,41 @@ function startSource(offset = 0) {
 }
 
 // 트랙 변경 (서버 state를 따라감)
-async function setTrack(path, position = 0, autoPlay = true) {
+async function setTrack(path, position = 0, autoPlay = true, force = false) {
     if (!path) return;
     ensureAudioContext();
-    const buf = await loadBuffer(path);
 
-    // 그 사이에 track이 바뀌었으면 버림
-    if (lastState && lastState.current_file !== path) {
+    let buf = null;
+
+    try {
+        buf = await loadBuffer(path);
+    } catch (e) {
+        console.error("loadBuffer error:", e);
         return;
     }
 
+    // 경합 조건 방지:
+    // force=false이면 기존 로직 적용,
+    // force=true이면 lastState와 무관하게 무조건 로딩
+    if (!force && lastState && lastState.current_file !== path) {
+        // 로딩 도중 서버 state가 바뀐 경우 -> skip
+        return;
+    }
+
+    // 실제 트랙 교체 수행
     currentPath = path;
     currentBuffer = buf;
 
-    if (autoPlay && lastState && lastState.is_playing) {
-        startSource(position);
+    // 재생 여부에 따라 동작
+    const clampedPos = Math.max(0, Math.min(position, currentBuffer.duration));
+
+    if (autoPlay) {
+        // 기존 소스 정지 후 새로 시작
+        startSource(clampedPos);
     } else {
-        // 재생하지 않고 위치만 맞춤
+        // 재생하지 않고 위치만 설정
         stopCurrentSource();
-        startOffset = Math.max(0, Math.min(position, currentBuffer.duration));
+        startOffset = clampedPos;
         isPlaying = false;
     }
 }
@@ -406,7 +422,25 @@ if (automixBtn) {
 }
 
 // === 곡 끝 처리 (호스트만) ===
-function handleEnded() {
+function getFileName(path) {
+    return path.split(/[\\/]/).pop();
+}
+
+function isMixSegment(path) {
+    if (!path) return false;
+    const name = getFileName(path);
+    return name.includes('_1_head') || name.includes('_mix') || name.includes('_2_tail');
+}
+
+function getMixPrefix(path) {
+    if (!path) return null;
+    const name = getFileName(path);
+    // initmix_1_head.mp3, mix_1234_1_head.mp3, ... 등 prefix만 추출
+    return name.replace(/(_1_head|_2_tail|_mix)\.mp3$/, '');
+}
+
+
+async function handleEnded() {
     if (ROLE !== "host") return;
     if (!lastState || !lastState.playlist || !currentPath) return;
 
@@ -416,7 +450,7 @@ function handleEnded() {
 
     const nextPath = list[idx + 1];
     if (!nextPath) {
-        // 마지막 곡이면 정지
+        // 마지막 곡
         isPlaying = false;
         sendState({
             position: currentBuffer ? currentBuffer.duration : 0,
@@ -425,7 +459,25 @@ function handleEnded() {
         return;
     }
 
-    // === 파일명 판단 제거: playlist 순서 기반 오토믹스 ===
+    const curIsSeg = isMixSegment(currentPath);
+    const nextIsSeg = isMixSegment(nextPath);
+    const samePair =
+        curIsSeg && nextIsSeg &&
+        getMixPrefix(currentPath) &&
+        getMixPrefix(currentPath) === getMixPrefix(nextPath);
+
+    // AUTOMIX 세그먼트(head→mix→tail) 연속 재생
+    if (lastState.automix_enabled && samePair) {
+        await setTrack(nextPath, 0, true, true);   // force=true
+        sendState({
+            current_file: nextPath,
+            position: 0,
+            is_playing: true
+        });
+        return;
+    }
+
+    // 일반 곡 전환이며 automix ON → automix_next 호출
     if (lastState.automix_enabled) {
         fetch(`/api/automix_next/${ROOM_CODE}`, {
             method: "POST",
@@ -436,15 +488,15 @@ function handleEnded() {
                 fileB: nextPath
             })
         }).catch(console.error);
+
         return;
     }
 
-    // === 일반 다음곡 ===
+    // 일반 모드: 반드시 다음 곡 0초에서 시작
+    await setTrack(nextPath, 0, true, true);   // ★ 반드시 force=true
     sendState({
         current_file: nextPath,
         position: 0,
         is_playing: true
     });
 }
-
-

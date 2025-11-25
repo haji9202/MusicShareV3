@@ -373,9 +373,19 @@ def api_automix_next(code):
     fileA = data.get("fileA")
     fileB = data.get("fileB")
 
-    run_async(automix_apply, code, fileA, fileB, False)
+    # mix 세그먼트끼리면 그냥 무시 (무한 루프 방지)
+    def is_mix_segment(path: str) -> bool:
+        if not path:
+            return False
+        name = os.path.basename(path)
+        return any(tag in name for tag in ["_1_head", "_2_tail", "_mix"])
 
+    if is_mix_segment(fileA) and is_mix_segment(fileB):
+        return jsonify({"ok": True, "skipped": True})
+
+    run_async(automix_apply, code, fileA, fileB, False)
     return jsonify({"ok": True})
+
 
 
 # ============================
