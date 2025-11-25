@@ -71,8 +71,13 @@ def create_room():
             "playlist": [],
             "is_loading": False,
             "automix_enabled": False,
+            # ★ 추가
+            "pending_mix": None,        # 준비된 mix 파일 경로
+            "pending_from": None,       # 어느 곡에서 넘어갈 건지 (fileA)
+            "mix_trigger_time": None,   # 몇 초에 mix로 전환할지 (t1)
         }
     return code
+
 
 
 def get_room(code):
@@ -133,52 +138,43 @@ def automix_apply(code, fileA, fileB, initial=False):
         update_room(code, is_loading=False)
         return
 
-    head = result["head"]
     mix = result["mix"]
-    tail = result["tail"]
+    t1 = float(result.get("t1", 0.0))
+
+    room = get_room(code)
+    if not room:
+        return
 
     old_pl = list(room.get("playlist", []))
 
-    # -------------------------
-    # CASE 1: 초기 2곡 믹스
-    # -------------------------
-    if initial:
-        new_pl = [head, mix, tail] + old_pl[2:]
-
-    # -------------------------
-    # CASE 2: 연속 믹스 (N→N+1)
-    # -------------------------
-    else:
-        if fileA not in old_pl or fileB not in old_pl:
-            update_room(code, is_loading=False)
-            return
-
+    # playlist에서 fileA, fileB 위치 찾기
+    try:
         idxA = old_pl.index(fileA)
         idxB = old_pl.index(fileB)
+    except ValueError:
+        update_room(code, is_loading=False)
+        return
 
-        # fileA~fileB 구간 제거
-        new_pl = old_pl[:idxA+1] + old_pl[idxB+1:]
-
-        # fileA 뒤에 head/mix/tail 삽입
-        new_pl = new_pl[:idxA+1] + [head, mix, tail] + new_pl[idxA+1:]
-
-        # mix 파일 자동정리: 더 이상 playlist에 없는 것만 삭제
-        leftovers = [
-            p for p in old_pl
-            if ("mix_" in p or "initmix" in p) and p not in new_pl
-        ]
-        for p in leftovers:
-            try:
-                os.remove(p)
-            except:
-                pass
+    # fileA~fileB 사이에 이전 믹스가 있으면 제거
+    new_pl = []
+    for i, p in enumerate(old_pl):
+        if i == idxA:
+            new_pl.append(p)
+            new_pl.append(mix)  # fileA 바로 뒤에 새 mix 삽입
+        elif idxA < i < idxB and "_mix" in os.path.basename(p):
+            continue  # 옛날 mix는 버림
+        else:
+            new_pl.append(p)
 
     update_room(
         code,
-        current_file=head,
         playlist=new_pl,
-        position=0.0,
-        is_loading=False
+        is_loading=False,
+        pending_mix=mix,
+        pending_from=fileA,
+        mix_trigger_time=t1,
+        pending_tail_target=fileB,  # mix 끝나면 넘어갈 대상 파일
+        pending_tail_offset=float(result["tail_offset"]) - 1.0
     )
 
 
@@ -213,10 +209,15 @@ def load_worker(code, url):
 
     update_room(code, **kwargs)
 
-    # ★ 오토믹스 ON + 2곡일 때 → 초기 믹스 수행
+    # ★ 오토믹스 ON이면 마지막 두 원본곡을 mix
     room = get_room(code)
-    if room["automix_enabled"] and len(room["playlist"]) == 2:
-        run_async(automix_apply, code, room["playlist"][0], room["playlist"][1], True)
+    if room["automix_enabled"]:
+        pl = list(room["playlist"])
+        originals = [p for p in pl if "_mix" not in os.path.basename(p)]
+        if len(originals) >= 2:
+            fileA, fileB = originals[-2], originals[-1]
+            run_async(automix_apply, code, fileA, fileB, False)
+
 
 
 # ============================
@@ -272,7 +273,11 @@ def api_set_state(code):
         return jsonify({"error": "host only"}), 403
 
     data = request.json or {}
-    allowed = {k: data[k] for k in ("position", "is_playing", "current_file") if k in data}
+    # ★ 허용 키 확장
+    allowed = {k: data[k] for k in (
+        "position", "is_playing", "current_file",
+        "pending_mix", "pending_from", "mix_trigger_time"
+    ) if k in data}
 
     if "current_file" in allowed:
         room = get_room(code)
@@ -288,6 +293,7 @@ def api_set_state(code):
 
     update_room(code, **allowed)
     return jsonify({"ok": True})
+
 
 
 # ============================
@@ -359,32 +365,32 @@ def stream_audio(code):
 
 
 
-# ============================
-# 연속 믹스 API
-# ============================
-
-@app.route("/api/automix_next/<code>", methods=["POST"])
-def api_automix_next(code):
-    role = session.get("role", "guest")
-    if role != "host":
-        return jsonify({"error": "host only"}), 403
-
-    data = request.json or {}
-    fileA = data.get("fileA")
-    fileB = data.get("fileB")
-
-    # mix 세그먼트끼리면 그냥 무시 (무한 루프 방지)
-    def is_mix_segment(path: str) -> bool:
-        if not path:
-            return False
-        name = os.path.basename(path)
-        return any(tag in name for tag in ["_1_head", "_2_tail", "_mix"])
-
-    if is_mix_segment(fileA) and is_mix_segment(fileB):
-        return jsonify({"ok": True, "skipped": True})
-
-    run_async(automix_apply, code, fileA, fileB, False)
-    return jsonify({"ok": True})
+# # ============================
+# # 연속 믹스 API
+# # ============================
+#
+# @app.route("/api/automix_next/<code>", methods=["POST"])
+# def api_automix_next(code):
+#     role = session.get("role", "guest")
+#     if role != "host":
+#         return jsonify({"error": "host only"}), 403
+#
+#     data = request.json or {}
+#     fileA = data.get("fileA")
+#     fileB = data.get("fileB")
+#
+#     # mix 세그먼트끼리면 그냥 무시 (무한 루프 방지)
+#     def is_mix_segment(path: str) -> bool:
+#         if not path:
+#             return False
+#         name = os.path.basename(path)
+#         return any(tag in name for tag in ["_1_head", "_2_tail", "_mix"])
+#
+#     if is_mix_segment(fileA) and is_mix_segment(fileB):
+#         return jsonify({"ok": True, "skipped": True})
+#
+#     run_async(automix_apply, code, fileA, fileB, False)
+#     return jsonify({"ok": True})
 
 
 

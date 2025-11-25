@@ -138,7 +138,7 @@ def extract_segment_feature(y, sr, start_sec, length_sec,
 ############################################################
 
 def choose_mix_points_back_front(track1, track2,
-                                 overlap_sec=12.0,
+                                 overlap_sec=20.0,
                                  search_window_sec=60.0,
                                  step_sec=1.0):
 
@@ -235,140 +235,123 @@ def build_fade_curves(L, mode="equal_power", shape=1.0):
 
     return fade_in.astype(np.float32), fade_out.astype(np.float32)
 
-def automix_split_files(path1, path2, output_dir, prefix="mix"):
+def automix_split_files(
+    path1,
+    path2,
+    output_dir,
+    prefix="mix",
+    overlap_sec=20.0,
+    search_window_sec=60.0,
+    step_sec=1.0,
+    align_margin_sec=3.0,   # t2+overlap 주변 ±N초 검색
+    align_tail_sec=3.0      # mix 끝쪽 N초를 가지고 정렬
+):
+    # 1) 트랙 분석
     track1 = analyze_track(path1)
     track2 = analyze_track(path2, target_sr=track1["sr"])
 
-    overlap = 12.0
+    y1 = track1["y"]; y2 = track2["y"]; sr = track1["sr"]
+    tempo1 = track1["tempo"]; tempo2 = track2["tempo"]
+
+    # 2) 믹스 포인트 탐색 (뒤 60초 vs 앞 60초)
     t1, t2, eff = choose_mix_points_back_front(
         track1, track2,
-        overlap_sec=overlap,
-        search_window_sec=60.0,
-        step_sec=1.0
+        overlap_sec=overlap_sec,
+        search_window_sec=search_window_sec,
+        step_sec=step_sec
     )
 
-    # ===== 실제 믹싱 =====
-    y1 = track1["y"]; y2 = track2["y"]; sr = track1["sr"]
+    # 실제 overlap 길이(초)
+    overlap = eff
+    L = int(overlap * sr)
 
-    L = int(eff * sr)
     s1 = int(t1 * sr)
     s2 = int(t2 * sr)
 
-    if s1 + L > len(y1): L = len(y1) - s1
-    if s2 + L > len(y2): L = min(L, len(y2) - s2)
+    # 경계보정
+    if s1 + L > len(y1):
+        L = len(y1) - s1
+    if s2 + L > len(y2):
+        L = min(L, len(y2) - s2)
     L = max(1, L)
 
+    # 3) 앞 곡 mix 구간 추출
     seg1 = y1[s1:s1 + L]
 
-    tempo1 = track1["tempo"]
-    tempo2 = track2["tempo"]
-    raw_rate = tempo1 / tempo2 if tempo2 > 0 else 1
+    # 4) BPM 맞춰 앞 곡 세그먼트 stretch (뒤 곡 BPM 기준)
+    raw_rate = tempo2 / max(tempo1, 1e-6)
     rate = limit_rate(raw_rate, tempo1, tempo2)
 
-    orig_len = int(L * rate)
-    orig_len = max(1, min(orig_len, len(y2) - s2))
-    seg2_src = y2[s2:s2 + orig_len]
-
     try:
-        seg2_stretch = librosa.effects.time_stretch(y=seg2_src, rate=rate)
-        if len(seg2_stretch) > L:
-            seg2 = seg2_stretch[:L]
+        seg1_stretch = librosa.effects.time_stretch(y=seg1, rate=rate)
+        if len(seg1_stretch) > L:
+            seg1_adj = seg1_stretch[:L]
         else:
-            seg2 = np.pad(seg2_stretch, (0, L - len(seg2_stretch)))
+            seg1_adj = np.pad(seg1_stretch, (0, L - len(seg1_stretch)))
     except Exception:
-        seg2 = np.pad(seg2_src, (0, max(0, L - len(seg2_src))))[:L]
+        seg1_adj = np.pad(seg1, (0, max(0, L - len(seg1))))[:L]
 
+    # 5) 뒤 곡 mix 대상 구간 (원본 그대로)
+    seg2_src = y2[s2:s2 + L]
+    if len(seg2_src) < L:
+        seg2_src = np.pad(seg2_src, (0, L - len(seg2_src)))
+    seg2_adj = seg2_src
+
+    # 6) 페이드 커브
     fade_in, fade_out = build_fade_curves(L, mode="equal_power", shape=1.2)
-    fade_out = fade_out ** 0.5
+    fade_out = fade_out ** 0.5   # 앞 곡 tail 부드럽게
 
-    mix_segment = seg1 * fade_out + seg2 * fade_in
+    # 7) crossfade mix
+    mix_segment = seg1_adj * fade_out + seg2_adj * fade_in
 
-    # ===== 여기서 하나의 파일로 합치지 않고 나눔 =====
+    # 8) ★ ★ ★ 500 dB 증폭 ★ ★ ★
+    gain_db = 500            # 원하는 대로, 약 100,000배
+    gain = 10 ** (gain_db / 20.0)   # = 100000
+    mix_segment = mix_segment * gain
 
-    # 1) 1번 곡 앞부분
-    head1 = y1[:s1]
+    # 9) normalization (클리핑 방지)
+    peak = np.max(np.abs(mix_segment)) + 1e-8
+    mix_segment = mix_segment / peak * 0.98
 
-    # 2) 믹스 구간(M)
-    mix_seg = mix_segment
+    # 10) mix 파일 저장
+    os.makedirs(output_dir, exist_ok=True)
+    mix_path = os.path.join(output_dir, f"{prefix}_mix.mp3")
+    sf.write(mix_path, mix_segment, sr)
 
-    # 3) 2번 곡 뒷부분
-    tail2 = y2[s2 + orig_len:]
+    # 11) wave alignment 기반 tail_offset 계산
+    nominal_tail = t2 + overlap
 
-    # 파일 저장
-    head_path = os.path.join(output_dir, f"{prefix}_1_head.mp3")
-    mix_path  = os.path.join(output_dir, f"{prefix}_mix.mp3")
-    tail_path = os.path.join(output_dir, f"{prefix}_2_tail.mp3")
+    # (1) mix 끝 tail 구간 추출
+    tail_len_samples = int(align_tail_sec * sr)
+    if tail_len_samples > len(mix_segment):
+        tail_len_samples = len(mix_segment)
+    if tail_len_samples < sr:
+        tail_len_samples = min(len(mix_segment), sr)
 
-    sf.write(head_path, head1, sr)
-    sf.write(mix_path, mix_seg, sr)
-    sf.write(tail_path, tail2, sr)
+    mix_tail = mix_segment[-tail_len_samples:]
+
+    # (2) file2 검색 구간
+    search_start = max(0.0, nominal_tail - align_margin_sec)
+    search_end = min(track2["duration"], nominal_tail + align_margin_sec)
+
+    start_idx = int(search_start * sr)
+    end_idx = int(search_end * sr)
+
+    if end_idx - start_idx <= tail_len_samples + 1:
+        tail_offset = nominal_tail
+    else:
+        y2_window = y2[start_idx:end_idx]
+
+        corr = np.correlate(y2_window, mix_tail, mode="valid")
+        best_k = int(np.argmax(corr))
+
+        aligned_end_sample = start_idx + best_k + tail_len_samples - 1
+        tail_offset = aligned_end_sample / float(sr)
 
     return {
-        "head": head_path,
         "mix": mix_path,
-        "tail": tail_path,
-        "t1": t1,
-        "t2": t2,
-        "overlap": eff
+        "t1": float(t1),
+        "t2": float(t2),
+        "overlap": float(overlap),
+        "tail_offset": float(tail_offset)
     }
-
-############################################################
-# 7. 자동믹스 실행 함수 (Flask에서 사용)
-############################################################
-
-def automix_two_files(path1, path2, output_path):
-    """ Flask에서 호출하는 유일한 공개 함수 """
-
-    track1 = analyze_track(path1)
-    track2 = analyze_track(path2, target_sr=track1["sr"])
-
-    overlap = 12.0
-    t1, t2, eff = choose_mix_points_back_front(
-        track1, track2,
-        overlap_sec=overlap,
-        search_window_sec=60.0,
-        step_sec=1.0
-    )
-
-    # ===== 실제 믹싱 =====
-    y1 = track1["y"]; y2 = track2["y"]; sr = track1["sr"]
-
-    L = int(eff * sr)
-    s1 = int(t1 * sr)
-    s2 = int(t2 * sr)
-
-    if s1 + L > len(y1): L = len(y1) - s1
-    if s2 + L > len(y2): L = min(L, len(y2) - s2)
-    L = max(1, L)
-
-    seg1 = y1[s1:s1 + L]
-
-    tempo1 = track1["tempo"]
-    tempo2 = track2["tempo"]
-    raw_rate = tempo1 / tempo2 if tempo2 > 0 else 1
-    rate = limit_rate(raw_rate, tempo1, tempo2)
-
-    orig_len = int(L * rate)
-    orig_len = max(1, min(orig_len, len(y2) - s2))
-    seg2_src = y2[s2:s2 + orig_len]
-
-    try:
-        seg2_stretch = librosa.effects.time_stretch(y=seg2_src, rate=rate)
-        if len(seg2_stretch) > L:
-            seg2 = seg2_stretch[:L]
-        else:
-            seg2 = np.pad(seg2_stretch, (0, L - len(seg2_stretch)))
-    except Exception:
-        seg2 = np.pad(seg2_src, (0, max(0, L - len(seg2_src))))[:L]
-
-    fade_in, fade_out = build_fade_curves(L, mode="equal_power", shape=1.2)
-
-    # 첫 곡만 더 천천히 사라지게
-    fade_out = fade_out ** 0.5
-
-    mix = seg1 * fade_out + seg2 * fade_in
-
-    result = np.concatenate([y1[:s1], mix, y2[s2 + orig_len:]])
-    sf.write(output_path, result, sr)
-
-    return output_path

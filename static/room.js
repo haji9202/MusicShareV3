@@ -145,10 +145,52 @@ function startSource(offset = 0) {
     isPlaying = true;
 }
 
-// 트랙 변경 (서버 state를 따라감)
+// // 트랙 변경 (서버 state를 따라감)
+// async function setTrack(path, position = 0, autoPlay = true, force = false) {
+//     if (!path) return;
+//     ensureAudioContext();
+//
+//     let buf = null;
+//
+//     try {
+//         buf = await loadBuffer(path);
+//     } catch (e) {
+//         console.error("loadBuffer error:", e);
+//         return;
+//     }
+//
+//     // 경합 조건 방지:
+//     // force=false이면 기존 로직 적용,
+//     // force=true이면 lastState와 무관하게 무조건 로딩
+//     if (!force && lastState && lastState.current_file !== path) {
+//         // 로딩 도중 서버 state가 바뀐 경우 -> skip
+//         return;
+//     }
+//
+//     // 실제 트랙 교체 수행
+//     currentPath = path;
+//     currentBuffer = buf;
+//
+//     // 재생 여부에 따라 동작
+//     const clampedPos = Math.max(0, Math.min(position, currentBuffer.duration));
+//
+//     if (autoPlay) {
+//         // 기존 소스 정지 후 새로 시작
+//         startSource(clampedPos);
+//     } else {
+//         // 재생하지 않고 위치만 설정
+//         stopCurrentSource();
+//         startOffset = clampedPos;
+//         isPlaying = false;
+//     }
+// }
+
 async function setTrack(path, position = 0, autoPlay = true, force = false) {
     if (!path) return;
     ensureAudioContext();
+
+    // 기존 소스 반드시 정지
+    stopCurrentSource();
 
     let buf = null;
 
@@ -159,31 +201,19 @@ async function setTrack(path, position = 0, autoPlay = true, force = false) {
         return;
     }
 
-    // 경합 조건 방지:
-    // force=false이면 기존 로직 적용,
-    // force=true이면 lastState와 무관하게 무조건 로딩
-    if (!force && lastState && lastState.current_file !== path) {
-        // 로딩 도중 서버 state가 바뀐 경우 -> skip
-        return;
-    }
-
-    // 실제 트랙 교체 수행
     currentPath = path;
     currentBuffer = buf;
 
-    // 재생 여부에 따라 동작
     const clampedPos = Math.max(0, Math.min(position, currentBuffer.duration));
 
     if (autoPlay) {
-        // 기존 소스 정지 후 새로 시작
         startSource(clampedPos);
     } else {
-        // 재생하지 않고 위치만 설정
-        stopCurrentSource();
         startOffset = clampedPos;
         isPlaying = false;
     }
 }
+
 
 // 호스트 → 서버로 상태 전송
 function sendState(obj) {
@@ -231,8 +261,11 @@ async function refreshState() {
         // 트랙 변경 감지
         if (s.current_file && s.current_file !== lastCurrentFile) {
             lastCurrentFile = s.current_file;
-            // 새 트랙 로드
-            await setTrack(s.current_file, s.position || 0, s.is_playing);
+
+            // ★ 게스트만 서버 state를 그대로 따른다.
+            if (ROLE === "guest") {
+                await setTrack(s.current_file, s.position || 0, s.is_playing);
+            }
         } else if (s.current_file && ROLE === "guest") {
             // 게스트: 같은 트랙이면 위치/재생 상태를 따라감
             if (!currentBuffer) {
@@ -242,21 +275,19 @@ async function refreshState() {
                 const localPos = getLocalCurrentTime();
                 const diff = Math.abs(localPos - serverPos);
 
-                // 재생/정지 동기화
                 if (s.is_playing && !isPlaying) {
                     startSource(serverPos);
                 } else if (!s.is_playing && isPlaying) {
-                    // 일시정지
                     const pos = getLocalCurrentTime();
                     stopCurrentSource();
                     startOffset = pos;
                     isPlaying = false;
                 } else if (diff > 0.5) {
-                    // 위치가 많이 어긋날 경우 재시작
                     startSource(serverPos);
                 }
             }
         }
+
 
         // 다음 트랙 미리 디코드 (1곡 ahead)
         if (s.playlist && s.current_file) {
@@ -287,7 +318,78 @@ function uiLoop() {
     currentTimeLabel.innerText = formatTime(t);
     durationLabel.innerText = formatTime(dur);
 
-    // 호스트: 주기적으로 서버에 position sync
+    //
+    // ================================================
+    // 1) 원본 → MIX 자동 전환 (t >= mix_trigger_time)
+    // ================================================
+    //
+    if (
+        ROLE === "host" &&
+        lastState &&
+        lastState.pending_mix &&
+        lastState.pending_from &&
+        typeof lastState.mix_trigger_time === "number"
+    ) {
+        if (
+            currentPath === lastState.pending_from &&
+            t >= lastState.mix_trigger_time
+        ) {
+            const mixPath = lastState.pending_mix;
+
+            setTrack(mixPath, 0, true, true);
+
+            sendState({
+                current_file: mixPath,
+                position: 0,
+                is_playing: true,
+                // pending 유지 (mix → 원본2 단계에서 사용)
+            });
+        }
+    }
+
+    //
+    // ================================================
+    // 2) MIX → 원본2(t2+overlap) 자동 전환
+    // ================================================
+    //
+    if (
+        ROLE === "host" &&
+        lastState &&
+        lastState.pending_mix &&
+        lastState.pending_tail_target &&
+        typeof lastState.pending_tail_offset === "number"
+    ) {
+        if (currentPath === lastState.pending_mix && currentBuffer) {
+
+            const mixDuration = currentBuffer.duration;
+            const tNow = t;
+
+            if (tNow >= mixDuration * 0.95) {
+
+                const nextFile = lastState.pending_tail_target;
+                const offset   = lastState.pending_tail_offset;
+
+                setTrack(nextFile, offset, true, true);
+
+                sendState({
+                    current_file: nextFile,
+                    position: offset,
+                    is_playing: true,
+                    pending_mix: null,
+                    pending_from: null,
+                    mix_trigger_time: null,
+                    pending_tail_target: null,
+                    pending_tail_offset: null
+                });
+            }
+        }
+    }
+
+    //
+    // ================================================
+    // 3) 호스트 위치 동기화 (서버로 position 전송)
+    // ================================================
+    //
     if (ROLE === "host" && audioCtx && isPlaying && lastState) {
         const now = Date.now();
         if (now - lastSyncSent > 500) {
@@ -302,6 +404,7 @@ function uiLoop() {
     requestAnimationFrame(uiLoop);
 }
 requestAnimationFrame(uiLoop);
+
 
 // === 재생/일시정지 버튼 (호스트만) ===
 if (playPauseBtn) {
@@ -421,25 +524,6 @@ if (automixBtn) {
     };
 }
 
-// === 곡 끝 처리 (호스트만) ===
-function getFileName(path) {
-    return path.split(/[\\/]/).pop();
-}
-
-function isMixSegment(path) {
-    if (!path) return false;
-    const name = getFileName(path);
-    return name.includes('_1_head') || name.includes('_mix') || name.includes('_2_tail');
-}
-
-function getMixPrefix(path) {
-    if (!path) return null;
-    const name = getFileName(path);
-    // initmix_1_head.mp3, mix_1234_1_head.mp3, ... 등 prefix만 추출
-    return name.replace(/(_1_head|_2_tail|_mix)\.mp3$/, '');
-}
-
-
 async function handleEnded() {
     if (ROLE !== "host") return;
     if (!lastState || !lastState.playlist || !currentPath) return;
@@ -450,7 +534,6 @@ async function handleEnded() {
 
     const nextPath = list[idx + 1];
     if (!nextPath) {
-        // 마지막 곡
         isPlaying = false;
         sendState({
             position: currentBuffer ? currentBuffer.duration : 0,
@@ -459,44 +542,11 @@ async function handleEnded() {
         return;
     }
 
-    const curIsSeg = isMixSegment(currentPath);
-    const nextIsSeg = isMixSegment(nextPath);
-    const samePair =
-        curIsSeg && nextIsSeg &&
-        getMixPrefix(currentPath) &&
-        getMixPrefix(currentPath) === getMixPrefix(nextPath);
-
-    // AUTOMIX 세그먼트(head→mix→tail) 연속 재생
-    if (lastState.automix_enabled && samePair) {
-        await setTrack(nextPath, 0, true, true);   // force=true
-        sendState({
-            current_file: nextPath,
-            position: 0,
-            is_playing: true
-        });
-        return;
-    }
-
-    // 일반 곡 전환이며 automix ON → automix_next 호출
-    if (lastState.automix_enabled) {
-        fetch(`/api/automix_next/${ROOM_CODE}`, {
-            method: "POST",
-            credentials: "include",
-            headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({
-                fileA: currentPath,
-                fileB: nextPath
-            })
-        }).catch(console.error);
-
-        return;
-    }
-
-    // 일반 모드: 반드시 다음 곡 0초에서 시작
-    await setTrack(nextPath, 0, true, true);   // ★ 반드시 force=true
+    await setTrack(nextPath, 0, true, true);
     sendState({
         current_file: nextPath,
         position: 0,
         is_playing: true
     });
 }
+
