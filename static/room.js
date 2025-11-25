@@ -1,4 +1,4 @@
-const player = document.getElementById("player");
+// === 공용 DOM ===
 const seekBar = document.getElementById("seekBar");
 const playPauseBtn = document.getElementById("playPauseBtn");
 const muteBtn = document.getElementById("muteBtn");
@@ -8,32 +8,62 @@ const automixBtn = document.getElementById("automixBtn");
 const playlistEl = document.getElementById("playlist");
 const loadingLabel = document.getElementById("loadingLabel");
 
+const currentTimeLabel = document.getElementById("currentTimeLabel");
+const durationLabel = document.getElementById("durationLabel");
+
 let lastState = null;
 let lastVersion = null;
+let lastCurrentFile = null;
 
-// 게스트는 UI 컨트롤 완전 비활성화
+// === AudioContext 기반 재생 ===
+let audioCtx = null;
+let masterGain = null;
+
+// path(서버 파일 경로) -> AudioBuffer
+const bufferCache = new Map();
+
+// 현재 재생 정보
+let currentPath = null;
+let currentBuffer = null;
+let currentSource = null;
+let isPlaying = false;
+let startTime = 0;      // audioCtx.currentTime 기준
+let startOffset = 0;    // 트랙 내 offset(초)
+
+let ignoreEnded = false;
+
+// 볼륨/뮤트 상태
+let volumeValue = 1.0;
+let muted = false;
+
+// === ROLE별 UI 제어 ===
 if (ROLE === "guest") {
     if (playPauseBtn) playPauseBtn.disabled = true;
     if (seekBar) seekBar.disabled = true;
 }
 
-
-// 게스트 autoplay 허용을 위한 클릭
-document.body.addEventListener("click", () => {
-    if (ROLE === "guest") {
-        player.play().catch(() => {});
+// === AudioContext 초기화 (첫 클릭 시) ===
+function ensureAudioContext() {
+    if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new AC();
+        masterGain = audioCtx.createGain();
+        masterGain.gain.value = volumeValue;
+        masterGain.connect(audioCtx.destination);
+    } else if (audioCtx.state === "suspended") {
+        audioCtx.resume();
     }
+}
+
+// 한 번이라도 클릭해야 AudioContext 사용 가능 (호스트/게스트 공통)
+document.body.addEventListener("click", () => {
+    ensureAudioContext();
 }, { once: true });
 
 function formatTime(t) {
     if (!t || isNaN(t)) t = 0;
     t = Math.floor(t);
     return `${Math.floor(t / 60)}:${("0" + (t % 60)).slice(-2)}`;
-}
-
-function updateTimeLabels() {
-    document.getElementById("currentTimeLabel").innerText = formatTime(player.currentTime);
-    document.getElementById("durationLabel").innerText = formatTime(player.duration);
 }
 
 function updatePlaylistView(state) {
@@ -54,115 +84,92 @@ function updatePlaylistView(state) {
     });
 }
 
-function preloadNextFile(list, current) {
-    if (!list || list.length === 0) return;
-    const idx = list.indexOf(current);
-    if (idx < 0) return;
+// 현재 로컬 재생 위치(초)
+function getLocalCurrentTime() {
+    if (!audioCtx || !currentBuffer) return 0;
+    if (!isPlaying) return startOffset;
 
-    const next = list[idx + 1];
-    if (!next) return;
-
-    // 프리로드용 오디오 인스턴스
-    preloadAudio = new Audio();
-    preloadAudio.preload = "auto";
-    preloadAudio.src = `/stream/${ROOM_CODE}?v=preload&file=${encodeURIComponent(next)}`;
-
-    // 네트워크 부하 줄이기 위해 볼륨 0
-    preloadAudio.volume = 0.0;
-
-    // 일부 브라우저는 play() 해야 decode됨 → mute 후 1ms짜리 자동재생
-    preloadAudio.muted = true;
-
-    preloadAudio.play().then(() => {
-        // decode 완료 → 바로 정지
-        preloadAudio.pause();
-        preloadAudio.currentTime = 0;
-    }).catch(() => {
-        // autoplay 정책 때문에 play가 막히면 그래도 자동 preload 는 실행됨
-    });
+    const elapsed = audioCtx.currentTime - startTime;
+    let t = startOffset + elapsed;
+    if (t < 0) t = 0;
+    if (t > currentBuffer.duration) t = currentBuffer.duration;
+    return t;
 }
 
+// AudioBuffer 로드
+async function loadBuffer(path) {
+    if (!path) return null;
+    if (bufferCache.has(path)) {
+        return bufferCache.get(path);
+    }
+    ensureAudioContext();
+    const url = `/stream/${ROOM_CODE}?file=${encodeURIComponent(path)}`;
+    const resp = await fetch(url, { credentials: "include" });
+    const arrayBuf = await resp.arrayBuffer();
+    const buf = await audioCtx.decodeAudioData(arrayBuf);
+    bufferCache.set(path, buf);
+    return buf;
+}
 
-async function refreshState() {
-    try {
-        const r = await fetch(`/api/state/${ROOM_CODE}`, { credentials: "include" });
-        const s = await r.json();
-        if (s.error) {
-            console.error(s.error);
-            setTimeout(refreshState, 800);
+// 현재 소스 정지
+function stopCurrentSource() {
+    if (currentSource) {
+        ignoreEnded = true;
+        try {
+            currentSource.stop();
+        } catch (e) {}
+        currentSource = null;
+    }
+}
+
+// 새 소스 시작
+function startSource(offset = 0) {
+    if (!audioCtx || !currentBuffer) return;
+    stopCurrentSource();
+
+    const src = audioCtx.createBufferSource();
+    src.buffer = currentBuffer;
+    src.connect(masterGain);
+    src.onended = () => {
+        if (ignoreEnded) {
+            ignoreEnded = false;
             return;
         }
-        lastState = s;
+        handleEnded();
+    };
 
-        // 로딩 상태 UI
-        if (s.is_loading) {
-            if (loadBtn) loadBtn.disabled = true;
-            if (automixBtn) automixBtn.disabled = true;
-            loadingLabel.style.display = "block";
-        } else {
-            if (loadBtn && ROLE === "host") loadBtn.disabled = false;
-            if (automixBtn && ROLE === "host") automixBtn.disabled = false;
-            loadingLabel.style.display = "none";
-        }
+    startOffset = Math.max(0, Math.min(offset, currentBuffer.duration));
+    startTime = audioCtx.currentTime;
+    src.start(startTime, startOffset);
+    currentSource = src;
+    isPlaying = true;
+}
 
-        // 파일 변경 감지 (version 사용)
-        if (s.current_file && lastVersion !== s.version) {
-            lastVersion = s.version;
-            const src = `/stream/${ROOM_CODE}?v=${s.version}`;
-            player.src = src;
-            player.load();
-            player.currentTime = 0;
-            seekBar.value = 0;
-            updateTimeLabels();
+// 트랙 변경 (서버 state를 따라감)
+async function setTrack(path, position = 0, autoPlay = true) {
+    if (!path) return;
+    ensureAudioContext();
+    const buf = await loadBuffer(path);
 
-            // 상태 상 is_playing 이 true이고 호스트라면 자동 재생
-            if (ROLE === "host" && s.is_playing) {
-                player.play().catch(() => {});
-            }
-        }
-
-        // 게스트: 재생/정지 따라가기
-        if (ROLE === "guest" && s.current_file) {
-            if (s.is_playing && player.paused) player.play().catch(() => {});
-            if (!s.is_playing && !player.paused) player.pause();
-
-            // 3초 이상 차이나면 동기화
-            const diff = Math.abs((player.currentTime || 0) - (s.position || 0));
-            if (diff > 3) {
-                player.currentTime = s.position || 0;
-            }
-        }
-
-        // 타임/슬라이더 UI
-        if (!isNaN(player.duration) && player.duration > 0) {
-            seekBar.max = player.duration;
-        }
-        seekBar.value = player.currentTime || 0;
-        updateTimeLabels();
-
-        // 플레이리스트 UI
-        updatePlaylistView(s);
-
-        // 오토믹스 버튼 표시
-        if (automixBtn && ROLE === "host") {
-            automixBtn.textContent = s.automix_enabled ? "AUTOMIX ON" : "AUTOMIX OFF";
-        }
-
-        if (s.current_file && s.playlist) {
-        preloadNextFile(s.playlist, s.current_file);
-        }
-
-    } catch (e) {
-        console.error(e);
+    // 그 사이에 track이 바뀌었으면 버림
+    if (lastState && lastState.current_file !== path) {
+        return;
     }
 
+    currentPath = path;
+    currentBuffer = buf;
 
-
-    setTimeout(refreshState, 500);
+    if (autoPlay && lastState && lastState.is_playing) {
+        startSource(position);
+    } else {
+        // 재생하지 않고 위치만 맞춤
+        stopCurrentSource();
+        startOffset = Math.max(0, Math.min(position, currentBuffer.duration));
+        isPlaying = false;
+    }
 }
-refreshState();
 
-// 호스트 상태 전송
+// 호스트 → 서버로 상태 전송
 function sendState(obj) {
     if (ROLE !== "host") return;
     fetch(`/api/set_state/${ROOM_CODE}`, {
@@ -173,85 +180,198 @@ function sendState(obj) {
     }).catch(console.error);
 }
 
-// 재생 위치 업데이트 → 서버로 전송 (호스트만)
-player.ontimeupdate = function () {
-    if (ROLE !== "host") return;
-    sendState({
-        position: player.currentTime,
-        is_playing: !player.paused
-    });
-};
+// === 상태 폴링 ===
+async function refreshState() {
+    let s = null;
+    try {
+        const r = await fetch(`/api/state/${ROOM_CODE}`, { credentials: "include" });
+        s = await r.json();
+        if (s.error) {
+            console.error(s.error);
+            setTimeout(refreshState, 800);
+            return;
+        }
+        lastState = s;
 
-player.onplay = function () {
-    if (ROLE === "host") {
-        sendState({
-            position: player.currentTime,
-            is_playing: true
-        });
+        // 로딩 UI
+        if (s.is_loading) {
+            if (loadBtn) loadBtn.disabled = true;
+            if (automixBtn) automixBtn.disabled = true;
+            loadingLabel.style.display = "block";
+        } else {
+            if (loadBtn && ROLE === "host") loadBtn.disabled = false;
+            if (automixBtn && ROLE === "host") automixBtn.disabled = false;
+            loadingLabel.style.display = "none";
+        }
+
+        // 플레이리스트 UI
+        updatePlaylistView(s);
+
+        // 오토믹스 버튼
+        if (automixBtn && ROLE === "host") {
+            automixBtn.textContent = s.automix_enabled ? "AUTOMIX ON" : "AUTOMIX OFF";
+        }
+
+        // 트랙 변경 감지
+        if (s.current_file && s.current_file !== lastCurrentFile) {
+            lastCurrentFile = s.current_file;
+            // 새 트랙 로드
+            await setTrack(s.current_file, s.position || 0, s.is_playing);
+        } else if (s.current_file && ROLE === "guest") {
+            // 게스트: 같은 트랙이면 위치/재생 상태를 따라감
+            if (!currentBuffer) {
+                await setTrack(s.current_file, s.position || 0, s.is_playing);
+            } else {
+                const serverPos = s.position || 0;
+                const localPos = getLocalCurrentTime();
+                const diff = Math.abs(localPos - serverPos);
+
+                // 재생/정지 동기화
+                if (s.is_playing && !isPlaying) {
+                    startSource(serverPos);
+                } else if (!s.is_playing && isPlaying) {
+                    // 일시정지
+                    const pos = getLocalCurrentTime();
+                    stopCurrentSource();
+                    startOffset = pos;
+                    isPlaying = false;
+                } else if (diff > 0.5) {
+                    // 위치가 많이 어긋날 경우 재시작
+                    startSource(serverPos);
+                }
+            }
+        }
+
+        // 다음 트랙 미리 디코드 (1곡 ahead)
+        if (s.playlist && s.current_file) {
+            const idx = s.playlist.indexOf(s.current_file);
+            const next = s.playlist[idx + 1];
+            if (next && !bufferCache.has(next)) {
+                loadBuffer(next).catch(() => {});
+            }
+        }
+    } catch (e) {
+        console.error(e);
     }
-};
 
-player.onpause = function () {
-    if (ROLE === "host") {
-        sendState({
-            position: player.currentTime,
-            is_playing: false
-        });
+    setTimeout(refreshState, 500);
+}
+refreshState();
+
+// === 시간/시크 UI & 호스트 위치 전송 ===
+let lastSyncSent = 0;
+function uiLoop() {
+    const t = getLocalCurrentTime();
+    const dur = currentBuffer ? currentBuffer.duration : 0;
+
+    if (!isNaN(dur)) {
+        seekBar.max = dur || 0;
+        seekBar.value = Math.min(t, dur) || 0;
     }
-};
+    currentTimeLabel.innerText = formatTime(t);
+    durationLabel.innerText = formatTime(dur);
 
-// SEEK: 호스트만
-seekBar.oninput = function () {
-    if (ROLE !== "host") return;
+    // 호스트: 주기적으로 서버에 position sync
+    if (ROLE === "host" && audioCtx && isPlaying && lastState) {
+        const now = Date.now();
+        if (now - lastSyncSent > 500) {
+            lastSyncSent = now;
+            sendState({
+                position: getLocalCurrentTime(),
+                is_playing: true
+            });
+        }
+    }
 
-    const t = Number(seekBar.value);
-    player.currentTime = t;
-    updateTimeLabels();
-    sendState({
-        position: t,
-        is_playing: !player.paused
-    });
-};
+    requestAnimationFrame(uiLoop);
+}
+requestAnimationFrame(uiLoop);
 
-// 플레이/정지 버튼
+// === 재생/일시정지 버튼 (호스트만) ===
 if (playPauseBtn) {
-    playPauseBtn.onclick = function () {
+    playPauseBtn.onclick = async function () {
         if (ROLE !== "host") return;
+        ensureAudioContext();
+        if (!lastState || !lastState.current_file) return;
 
-        if (player.paused) player.play().catch(() => {});
-        else player.pause();
+        if (!currentBuffer) {
+            await setTrack(lastState.current_file, lastState.position || 0, false);
+        }
+
+        if (!isPlaying) {
+            startSource(startOffset);
+            sendState({
+                position: getLocalCurrentTime(),
+                is_playing: true
+            });
+        } else {
+            const pos = getLocalCurrentTime();
+            stopCurrentSource();
+            startOffset = pos;
+            isPlaying = false;
+            sendState({
+                position: pos,
+                is_playing: false
+            });
+        }
     };
 }
 
-// 볼륨/뮤트
-player.volume = 1.0;
+// === SEEK (호스트만) ===
+seekBar.oninput = function () {
+    if (ROLE !== "host") return;
+    if (!currentBuffer) return;
 
+    const t = Number(seekBar.value);
+    const clamped = Math.max(0, Math.min(t, currentBuffer.duration));
+    startOffset = clamped;
+
+    if (isPlaying) {
+        startSource(clamped);
+    }
+
+    sendState({
+        position: clamped,
+        is_playing: isPlaying
+    });
+};
+
+// === 볼륨/뮤트 (호스트/게스트 공통, 로컬 볼륨) ===
 volumeBar.oninput = function () {
-    player.volume = Number(volumeBar.value);
-    if (player.volume === 0) {
-        player.muted = true;
+    volumeValue = Number(volumeBar.value);
+    if (masterGain) {
+        masterGain.gain.value = muted ? 0 : volumeValue;
+    }
+    if (volumeValue === 0) {
+        muted = true;
         muteBtn.textContent = "🔇";
     } else {
-        player.muted = false;
+        muted = false;
         muteBtn.textContent = "🔊";
     }
 };
 
 muteBtn.onclick = function () {
-    player.muted = !player.muted;
-    if (player.muted) {
+    muted = !muted;
+    if (masterGain) {
+        masterGain.gain.value = muted ? 0 : volumeValue;
+    }
+    if (muted) {
         muteBtn.textContent = "🔇";
         volumeBar.value = 0;
     } else {
         muteBtn.textContent = "🔊";
-        if (player.volume === 0) {
-            player.volume = 0.5;
+        if (volumeValue === 0) {
+            volumeValue = 0.5;
             volumeBar.value = 0.5;
+            if (masterGain) masterGain.gain.value = volumeValue;
+        } else {
+            volumeBar.value = volumeValue;
         }
     }
 };
 
-// LOAD 버튼
+// === LOAD 버튼 (호스트만) ===
 if (loadBtn) {
     loadBtn.onclick = function () {
         if (ROLE !== "host") return;
@@ -269,7 +389,7 @@ if (loadBtn) {
     };
 }
 
-// 오토믹스 토글 버튼
+// === 오토믹스 토글 버튼 (호스트만) ===
 if (automixBtn) {
     automixBtn.onclick = function () {
         if (ROLE !== "host") return;
@@ -279,56 +399,52 @@ if (automixBtn) {
         })
             .then(r => r.json())
             .then(res => {
-                if (res.automix_enabled) {
-                    automixBtn.textContent = "AUTOMIX ON";
-                } else {
-                    automixBtn.textContent = "AUTOMIX OFF";
-                }
+                automixBtn.textContent = res.automix_enabled ? "AUTOMIX ON" : "AUTOMIX OFF";
             })
             .catch(console.error);
     };
 }
 
-// 트랙 끝났을 때 자동 다음 곡
-player.onended = function () {
+// === 곡 끝 처리 (호스트만) ===
+function handleEnded() {
     if (ROLE !== "host") return;
-    if (!lastState || !lastState.playlist) return;
+    if (!lastState || !lastState.playlist || !currentPath) return;
 
     const list = lastState.playlist;
-    const currentPath = lastState.current_file;
     const idx = list.indexOf(currentPath);
     if (idx < 0) return;
 
     const nextPath = list[idx + 1];
-    if (!nextPath) return;
+    if (!nextPath) {
+        // 마지막 곡이면 정지
+        isPlaying = false;
+        sendState({
+            position: currentBuffer ? currentBuffer.duration : 0,
+            is_playing: false
+        });
+        return;
+    }
 
-    const currentName = currentPath.split(/[\\/]/).pop();
-    const nextName = nextPath.split(/[\\/]/).pop();
-
-    const isCurrentTail = currentName.includes("_2_tail");   // tail 세그먼트
-    const isCurrentOriginal = currentName.startsWith("track_"); // 원본(다운로드 그대로)
-    const isNextOriginal = nextName.startsWith("track_");       // 다음이 진짜 “새 곡”인지
-
-    if (lastState.automix_enabled && (isCurrentTail || isCurrentOriginal) && isNextOriginal) {
-        // 이 경우에만 다음 곡과 자동 믹스
+    // === 파일명 판단 제거: playlist 순서 기반 오토믹스 ===
+    if (lastState.automix_enabled) {
         fetch(`/api/automix_next/${ROOM_CODE}`, {
             method: "POST",
             credentials: "include",
             headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({ fileA: currentPath, fileB: nextPath })
+            body: JSON.stringify({
+                fileA: currentPath,
+                fileB: nextPath
+            })
         }).catch(console.error);
         return;
     }
 
-    // 그 외(head / mix → tail, mix → tail 등)는 그냥 다음 트랙으로만 넘어감
-    fetch(`/api/set_state/${ROOM_CODE}`, {
-        method: "POST",
-        credentials: "include",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({
-            current_file: nextPath,
-            position: 0,
-            is_playing: true
-        })
-    }).catch(console.error);
-};
+    // === 일반 다음곡 ===
+    sendState({
+        current_file: nextPath,
+        position: 0,
+        is_playing: true
+    });
+}
+
+
