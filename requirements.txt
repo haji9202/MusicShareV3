@@ -1,0 +1,6 @@
+Flask
+yt-dlp
+numpy
+librosa
+soundfile
+

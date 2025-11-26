@@ -138,8 +138,8 @@ def extract_segment_feature(y, sr, start_sec, length_sec,
 ############################################################
 
 def choose_mix_points_back_front(track1, track2,
-                                 overlap_sec=20.0,
-                                 search_window_sec=60.0,
+                                 overlap_sec=15.0,
+                                 search_window_sec=30.0,
                                  step_sec=1.0):
 
     y1 = track1["y"]; sr1 = track1["sr"]
@@ -235,123 +235,103 @@ def build_fade_curves(L, mode="equal_power", shape=1.0):
 
     return fade_in.astype(np.float32), fade_out.astype(np.float32)
 
-def automix_split_files(
-    path1,
-    path2,
+
+############################################################
+# 7. A→B 오토믹스가 포함된 "새로운 B 파일" 생성
+############################################################
+
+def automix_make_next_track(
+    pathA,
+    pathB,
     output_dir,
-    prefix="mix",
-    overlap_sec=20.0,
-    search_window_sec=60.0,
+    overlap_sec=15.0,
+    search_window_sec=30.0,
     step_sec=1.0,
-    align_margin_sec=3.0,   # t2+overlap 주변 ±N초 검색
-    align_tail_sec=3.0      # mix 끝쪽 N초를 가지고 정렬
 ):
+    """
+    반환: A의 끝부분과 B의 앞부분이 crossfade 된 새 B 파일 경로
+    최종 파형:
+        [ A_tail + B_head mix_segment ] + [ B 나머지 전체 ]
+    """
     # 1) 트랙 분석
-    track1 = analyze_track(path1)
-    track2 = analyze_track(path2, target_sr=track1["sr"])
+    trackA = analyze_track(pathA)
+    trackB = analyze_track(pathB, target_sr=trackA["sr"])
 
-    y1 = track1["y"]; y2 = track2["y"]; sr = track1["sr"]
-    tempo1 = track1["tempo"]; tempo2 = track2["tempo"]
+    yA = trackA["y"]; yB = trackB["y"]; sr = trackA["sr"]
+    tempoA = trackA["tempo"]; tempoB = trackB["tempo"]
 
-    # 2) 믹스 포인트 탐색 (뒤 60초 vs 앞 60초)
+    # 2) 믹스 포인트 탐색
     t1, t2, eff = choose_mix_points_back_front(
-        track1, track2,
+        trackA, trackB,
         overlap_sec=overlap_sec,
         search_window_sec=search_window_sec,
         step_sec=step_sec
     )
 
-    # 실제 overlap 길이(초)
     overlap = eff
     L = int(overlap * sr)
 
     s1 = int(t1 * sr)
     s2 = int(t2 * sr)
 
-    # 경계보정
-    if s1 + L > len(y1):
-        L = len(y1) - s1
-    if s2 + L > len(y2):
-        L = min(L, len(y2) - s2)
+    # 경계 보정
+    if s1 + L > len(yA):
+        L = len(yA) - s1
+    if s2 + L > len(yB):
+        L = min(L, len(yB) - s2)
     L = max(1, L)
 
-    # 3) 앞 곡 mix 구간 추출
-    seg1 = y1[s1:s1 + L]
+    # 3) A tail
+    segA = yA[s1:s1 + L]
 
-    # 4) BPM 맞춰 앞 곡 세그먼트 stretch (뒤 곡 BPM 기준)
-    raw_rate = tempo2 / max(tempo1, 1e-6)
-    rate = limit_rate(raw_rate, tempo1, tempo2)
+    # 4) B head
+    segB = yB[s2:s2 + L]
+    if len(segB) < L:
+        segB = np.pad(segB, (0, L - len(segB)))
+
+    # 5) A BPM → B BPM으로 stretch
+    raw_rate = tempoB / max(tempoA, 1e-6)
+    rate = limit_rate(raw_rate, tempoA, tempoB)
 
     try:
-        seg1_stretch = librosa.effects.time_stretch(y=seg1, rate=rate)
-        if len(seg1_stretch) > L:
-            seg1_adj = seg1_stretch[:L]
+        segA_stretch = librosa.effects.time_stretch(segA, rate)
+        if len(segA_stretch) > L:
+            segA_adj = segA_stretch[:L]
         else:
-            seg1_adj = np.pad(seg1_stretch, (0, L - len(seg1_stretch)))
+            segA_adj = np.pad(segA_stretch, (0, L - len(segA_stretch)))
     except Exception:
-        seg1_adj = np.pad(seg1, (0, max(0, L - len(seg1))))[:L]
+        segA_adj = np.pad(segA, (0, max(0, L - len(segA))))[:L]
 
-    # 5) 뒤 곡 mix 대상 구간 (원본 그대로)
-    seg2_src = y2[s2:s2 + L]
-    if len(seg2_src) < L:
-        seg2_src = np.pad(seg2_src, (0, L - len(seg2_src)))
-    seg2_adj = seg2_src
-
-    # 6) 페이드 커브
+    # 6) crossfade
     fade_in, fade_out = build_fade_curves(L, mode="equal_power", shape=1.2)
-    fade_out = fade_out ** 0.5   # 앞 곡 tail 부드럽게
+    fade_out = fade_out ** 0.5
 
-    # 7) crossfade mix
-    mix_segment = seg1_adj * fade_out + seg2_adj * fade_in
+    mix_segment = segA_adj * fade_out + segB * fade_in
 
-    # 8) ★ ★ ★ 500 dB 증폭 ★ ★ ★
-    gain_db = 500            # 원하는 대로, 약 100,000배
-    gain = 10 ** (gain_db / 20.0)   # = 100000
-    mix_segment = mix_segment * gain
+    # 7) B 나머지 전체 붙이기
+    tail_start = s2 + L
+    tailB = yB[tail_start:]
+    newB = np.concatenate([mix_segment, tailB])
 
-    # 9) normalization (클리핑 방지)
-    peak = np.max(np.abs(mix_segment)) + 1e-8
-    mix_segment = mix_segment / peak * 0.98
+    # 8) Normalize
+    peak = np.max(np.abs(newB)) + 1e-8
+    newB = newB / peak * 0.98
 
-    # 10) mix 파일 저장
+    # 9) 저장 (원본 B 이름 기반)
     os.makedirs(output_dir, exist_ok=True)
-    mix_path = os.path.join(output_dir, f"{prefix}_mix.mp3")
-    sf.write(mix_path, mix_segment, sr)
+    base = os.path.basename(pathB)
+    name, ext = os.path.splitext(base)
+    if ext == "":
+        ext = ".mp3"
+    newB_name = f"{name}_auto{ext}"
+    newB_path = os.path.join(output_dir, newB_name)
 
-    # 11) wave alignment 기반 tail_offset 계산
-    nominal_tail = t2 + overlap
-
-    # (1) mix 끝 tail 구간 추출
-    tail_len_samples = int(align_tail_sec * sr)
-    if tail_len_samples > len(mix_segment):
-        tail_len_samples = len(mix_segment)
-    if tail_len_samples < sr:
-        tail_len_samples = min(len(mix_segment), sr)
-
-    mix_tail = mix_segment[-tail_len_samples:]
-
-    # (2) file2 검색 구간
-    search_start = max(0.0, nominal_tail - align_margin_sec)
-    search_end = min(track2["duration"], nominal_tail + align_margin_sec)
-
-    start_idx = int(search_start * sr)
-    end_idx = int(search_end * sr)
-
-    if end_idx - start_idx <= tail_len_samples + 1:
-        tail_offset = nominal_tail
-    else:
-        y2_window = y2[start_idx:end_idx]
-
-        corr = np.correlate(y2_window, mix_tail, mode="valid")
-        best_k = int(np.argmax(corr))
-
-        aligned_end_sample = start_idx + best_k + tail_len_samples - 1
-        tail_offset = aligned_end_sample / float(sr)
+    sf.write(newB_path, newB, sr)
 
     return {
-        "mix": mix_path,
+        "newB": newB_path,
         "t1": float(t1),
-        "t2": float(t2),
         "overlap": float(overlap),
-        "tail_offset": float(tail_offset)
+        "mix_offset": 0.0  # ★ B′ 파일은 항상 처음부터 재생해야 함
     }
+

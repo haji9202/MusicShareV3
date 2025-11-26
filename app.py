@@ -9,7 +9,7 @@ from flask import (
 )
 
 from yt_dlp import YoutubeDL
-from automix import automix_split_files   # ★ 통합 버전만 사용
+from automix import automix_make_next_track      # ★ 통합 버전만 사용
 
 app = Flask(__name__)
 app.secret_key = "CHANGE_THIS"
@@ -71,10 +71,6 @@ def create_room():
             "playlist": [],
             "is_loading": False,
             "automix_enabled": False,
-            # ★ 추가
-            "pending_mix": None,        # 준비된 mix 파일 경로
-            "pending_from": None,       # 어느 곡에서 넘어갈 건지 (fileA)
-            "mix_trigger_time": None,   # 몇 초에 mix로 전환할지 (t1)
         }
     return code
 
@@ -119,7 +115,66 @@ def update_room(code, **kwargs):
 # ★ 통합 자동 믹스 엔진
 # ==========================================
 
-def automix_apply(code, fileA, fileB, initial=False):
+# def automix_apply(code, fileA, fileB, initial=False):
+#     room = get_room(code)
+#     if not room:
+#         return
+#
+#     update_room(code, is_loading=True)
+#
+#     room_dir = os.path.join(DATA_DIR, code)
+#     os.makedirs(room_dir, exist_ok=True)
+#
+#     prefix = "initmix" if initial else f"mix_{int(time.time())}"
+#
+#     try:
+#         result = automix_split_files(fileA, fileB, room_dir, prefix=prefix)
+#     except Exception as e:
+#         print("AUTOMIX ERROR:", e)
+#         update_room(code, is_loading=False)
+#         return
+#
+#     mix = result["mix"]
+#     t1 = float(result.get("t1", 0.0))
+#
+#     room = get_room(code)
+#     if not room:
+#         return
+#
+#     old_pl = list(room.get("playlist", []))
+#
+#     # playlist에서 fileA, fileB 위치 찾기
+#     try:
+#         idxA = old_pl.index(fileA)
+#         idxB = old_pl.index(fileB)
+#     except ValueError:
+#         update_room(code, is_loading=False)
+#         return
+#
+#     # fileA~fileB 사이에 이전 믹스가 있으면 제거
+#     new_pl = []
+#     for i, p in enumerate(old_pl):
+#         if i == idxA:
+#             new_pl.append(p)
+#             new_pl.append(mix)  # fileA 바로 뒤에 새 mix 삽입
+#         elif idxA < i < idxB and "_mix" in os.path.basename(p):
+#             continue  # 옛날 mix는 버림
+#         else:
+#             new_pl.append(p)
+#
+#     update_room(
+#         code,
+#         playlist=new_pl,
+#         is_loading=False,
+#         pending_mix=mix,
+#         pending_from=fileA,
+#         mix_trigger_time=t1,
+#         pending_tail_target=fileB,  # mix 끝나면 넘어갈 대상 파일
+#         pending_tail_offset=float(result["tail_offset"])
+#     )
+
+
+def automix_replace_next(code, fileA, fileB):
     room = get_room(code)
     if not room:
         return
@@ -129,52 +184,56 @@ def automix_apply(code, fileA, fileB, initial=False):
     room_dir = os.path.join(DATA_DIR, code)
     os.makedirs(room_dir, exist_ok=True)
 
-    prefix = "initmix" if initial else f"mix_{int(time.time())}"
-
     try:
-        result = automix_split_files(fileA, fileB, room_dir, prefix=prefix)
+        res = automix_make_next_track(
+            fileA, fileB, room_dir,
+            overlap_sec=12.0,
+            search_window_sec=30.0,
+            step_sec=1.0,
+        )
     except Exception as e:
         print("AUTOMIX ERROR:", e)
         update_room(code, is_loading=False)
         return
 
-    mix = result["mix"]
-    t1 = float(result.get("t1", 0.0))
+    newB_path = res["newB"]
+    t1 = float(res["t1"])
+    mix_offset = float(res["mix_offset"])
 
     room = get_room(code)
     if not room:
         return
 
-    old_pl = list(room.get("playlist", []))
+    pl = list(room.get("playlist", []))
 
-    # playlist에서 fileA, fileB 위치 찾기
+    # B -> B' 교체
     try:
-        idxA = old_pl.index(fileA)
-        idxB = old_pl.index(fileB)
+        idxB = pl.index(fileB)
+        pl[idxB] = newB_path
     except ValueError:
         update_room(code, is_loading=False)
         return
 
-    # fileA~fileB 사이에 이전 믹스가 있으면 제거
-    new_pl = []
-    for i, p in enumerate(old_pl):
-        if i == idxA:
-            new_pl.append(p)
-            new_pl.append(mix)  # fileA 바로 뒤에 새 mix 삽입
-        elif idxA < i < idxB and "_mix" in os.path.basename(p):
-            continue  # 옛날 mix는 버림
-        else:
-            new_pl.append(p)
+    # 원본 B 제거
+    try:
+        if os.path.exists(fileB):
+            os.remove(fileB)
+    except:
+        pass
+
+    # --- 파일별 믹스정보 추가 ---
+    mix_map = room.get("mix_map", {})
+    mix_map[fileA] = {
+        "t1": t1,
+        "offset": mix_offset,
+        "next": newB_path
+    }
 
     update_room(
         code,
-        playlist=new_pl,
+        playlist=pl,
         is_loading=False,
-        pending_mix=mix,
-        pending_from=fileA,
-        mix_trigger_time=t1,
-        pending_tail_target=fileB,  # mix 끝나면 넘어갈 대상 파일
-        pending_tail_offset=float(result["tail_offset"]) - 1.0
+        mix_map=mix_map
     )
 
 
@@ -209,15 +268,14 @@ def load_worker(code, url):
 
     update_room(code, **kwargs)
 
-    # ★ 오토믹스 ON이면 마지막 두 원본곡을 mix
+    # ★ 오토믹스 ON이면 바로 직전 곡과 믹스된 B’로 교체
     room = get_room(code)
-    if room["automix_enabled"]:
+    if room and room.get("automix_enabled"):
         pl = list(room["playlist"])
-        originals = [p for p in pl if "_mix" not in os.path.basename(p)]
-        if len(originals) >= 2:
-            fileA, fileB = originals[-2], originals[-1]
-            run_async(automix_apply, code, fileA, fileB, False)
-
+        if len(pl) >= 2:
+            fileA = pl[-2]  # 이전 곡
+            fileB = pl[-1]  # 방금 추가된 곡
+            run_async(automix_replace_next, code, fileA, fileB)
 
 
 # ============================
@@ -276,20 +334,11 @@ def api_set_state(code):
     # ★ 허용 키 확장
     allowed = {k: data[k] for k in (
         "position", "is_playing", "current_file",
-        "pending_mix", "pending_from", "mix_trigger_time"
+        "mix_trigger_time", "mix_offset",
     ) if k in data}
 
     if "current_file" in allowed:
-        room = get_room(code)
-        if room:
-            old_pl = list(room["playlist"])
-            new_file = allowed["current_file"]
-            prev = room["current_file"]
-
-            new_pl = [p for p in old_pl if p != prev]
-            if new_file not in new_pl:
-                new_pl.insert(0, new_file)
-            allowed["playlist"] = new_pl
+        pass  # 아무 것도 하지 마라
 
     update_room(code, **allowed)
     return jsonify({"ok": True})
@@ -335,8 +384,11 @@ def api_automix_toggle(code):
 
     # 처음 ON 했는데 playlist가 이미 2곡 → 바로 초기믹스
     room = get_room(code)
-    if new_state and len(room["playlist"]) == 2:
-        run_async(automix_apply, code, room["playlist"][0], room["playlist"][1], True)
+    if new_state and len(room["playlist"]) >= 2:
+        pl = list(room["playlist"])
+        fileA = pl[-2]
+        fileB = pl[-1]
+        run_async(automix_replace_next, code, fileA, fileB)
 
     return jsonify({"automix_enabled": new_state})
 
@@ -391,6 +443,32 @@ def stream_audio(code):
 #
 #     run_async(automix_apply, code, fileA, fileB, False)
 #     return jsonify({"ok": True})
+
+@app.route("/api/remove_from_playlist/<code>", methods=["POST"])
+def api_remove_from_playlist(code):
+    role = session.get("role", "guest")
+    if role != "host":
+        return jsonify({"error": "host only"}), 403
+
+    room = get_room(code)
+    if not room:
+        return jsonify({"error": "no room"}), 404
+
+    data = request.json or {}
+    path = data.get("path")
+    if not path:
+        return jsonify({"error": "no path"}), 400
+
+    filename = os.path.basename(path)
+
+    new_playlist = [
+        p for p in room["playlist"]
+        if os.path.basename(p) != filename
+    ]
+
+    update_room(code, playlist=new_playlist)
+
+    return jsonify({"ok": True})
 
 
 
