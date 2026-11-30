@@ -1,6 +1,7 @@
 import os
 import uuid
 import time
+import copy
 from threading import Lock, Thread
 
 from flask import (
@@ -9,10 +10,11 @@ from flask import (
 )
 
 from yt_dlp import YoutubeDL
-from automix import automix_make_next_track      # ★ 통합 버전만 사용
+from automix import automix_make_next_track
 
 app = Flask(__name__)
-app.secret_key = "CHANGE_THIS"
+# 운영 시에는 환경변수로 고정 키를 지정하세요. (미지정 시 재시작마다 세션이 초기화됨)
+app.secret_key = os.environ.get("MUSICSHARE_SECRET_KEY") or os.urandom(32).hex()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -45,6 +47,7 @@ def download_audio(url: str, room_code: str, name: str) -> str:
         "format": "bestaudio/best",
         "outtmpl": outtmpl,
         "quiet": True,
+        "noplaylist": True,
         "postprocessors": [{
             "key": "FFmpegExtractAudio",
             "preferredcodec": "mp3",
@@ -58,6 +61,11 @@ def download_audio(url: str, room_code: str, name: str) -> str:
     return os.path.join(room_dir, f"{name}.mp3")
 
 
+def is_host(code):
+    """호스트 권한은 자신이 만든 방에만 유효하다."""
+    return session.get("role") == "host" and session.get("room") == code
+
+
 def create_room():
     code = generate_room_code()
     with ROOM_LOCK:
@@ -67,119 +75,121 @@ def create_room():
             "version": 0,
             "is_playing": False,
             "position": 0.0,
+            "position_time": time.time(),
             "last_update": time.time(),
             "playlist": [],
-            "is_loading": False,
+            "loading_count": 0,
             "automix_enabled": False,
+            "mix_map": {},
         }
     return code
 
 
-
 def get_room(code):
+    """방 상태의 스냅샷(깊은 복사)을 돌려준다. 수정은 update_room/mutate_room으로만."""
     with ROOM_LOCK:
-        return ROOMS.get(code)
+        room = ROOMS.get(code)
+        return copy.deepcopy(room) if room else None
+
+
+def _apply(room, **kwargs):
+    """ROOM_LOCK을 잡은 상태에서 호출해야 한다."""
+    file_changed = (
+        "current_file" in kwargs
+        and room.get("current_file") != kwargs["current_file"]
+    )
+
+    room.update(kwargs)
+    now = time.time()
+
+    if "position" in kwargs:
+        room["position_time"] = now
+
+    # 플레이리스트가 비었으면 초기화
+    if not room["playlist"]:
+        if room["current_file"] is not None:
+            room["version"] += 1
+        room["current_file"] = None
+        room["is_playing"] = False
+        room["position"] = 0.0
+        room["position_time"] = now
+    elif file_changed:
+        room["version"] += 1
+
+    room["last_update"] = now
 
 
 def update_room(code, **kwargs):
     with ROOM_LOCK:
         room = ROOMS.get(code)
+        if room:
+            _apply(room, **kwargs)
+
+
+def mutate_room(code, fn):
+    """lock 안에서 fn(room)을 실행한다. fn이 dict를 반환하면 그 값으로 _apply.
+    읽기-수정-쓰기를 원자적으로 처리해 동시 요청 시 곡이 유실되지 않게 한다."""
+    with ROOM_LOCK:
+        room = ROOMS.get(code)
         if not room:
-            return
+            return None
+        changes = fn(room)
+        if changes is not None:
+            _apply(room, **changes)
+        return changes
 
-        file_changed = False
 
-        if "current_file" in kwargs:
-            if room.get("current_file") != kwargs["current_file"]:
-                file_changed = True
+def change_loading(code, delta):
+    def fn(room):
+        room["loading_count"] = max(0, room["loading_count"] + delta)
+        return {}
+    mutate_room(code, fn)
 
-        room.update(kwargs)
 
-        # ★ 플레이리스트 비었으면 초기화
-        if isinstance(room.get("playlist"), list) and len(room["playlist"]) == 0:
-            room["current_file"] = None
-            room["is_playing"] = False
-            room["position"] = 0.0
-            room["version"] += 1   # 파일 변경 알림
-            room["last_update"] = time.time()
-            return
+def resolve_file(room, name):
+    """클라이언트가 보낸 파일 이름을 이 방에 속한 실제 경로로 바꾼다.
+    플레이리스트에 없는 파일은 None (임의 경로 접근 차단)."""
+    if not name:
+        return None
+    name = os.path.basename(str(name))
+    for p in room["playlist"]:
+        if os.path.basename(p) == name:
+            return p
+    return None
 
-        if file_changed:
-            room["version"] += 1
 
-        room["last_update"] = time.time()
+def client_view(room):
+    """서버 내부 경로를 숨기고 파일 이름만 노출한 상태."""
+    def b(p):
+        return os.path.basename(p) if p else p
 
+    return {
+        "code": room["code"],
+        "current_file": b(room["current_file"]),
+        "version": room["version"],
+        "is_playing": room["is_playing"],
+        "position": room["position"],
+        "position_time": room["position_time"],
+        "server_time": time.time(),
+        "playlist": [b(p) for p in room["playlist"]],
+        "is_loading": room["loading_count"] > 0,
+        "automix_enabled": room["automix_enabled"],
+        "mix_map": {
+            b(k): {**v, "next": b(v.get("next"))}
+            for k, v in room.get("mix_map", {}).items()
+        },
+    }
 
 
 # ==========================================
-# ★ 통합 자동 믹스 엔진
+# 오토믹스: B를 "A→B 크로스페이드가 포함된 B'"로 교체
 # ==========================================
-
-# def automix_apply(code, fileA, fileB, initial=False):
-#     room = get_room(code)
-#     if not room:
-#         return
-#
-#     update_room(code, is_loading=True)
-#
-#     room_dir = os.path.join(DATA_DIR, code)
-#     os.makedirs(room_dir, exist_ok=True)
-#
-#     prefix = "initmix" if initial else f"mix_{int(time.time())}"
-#
-#     try:
-#         result = automix_split_files(fileA, fileB, room_dir, prefix=prefix)
-#     except Exception as e:
-#         print("AUTOMIX ERROR:", e)
-#         update_room(code, is_loading=False)
-#         return
-#
-#     mix = result["mix"]
-#     t1 = float(result.get("t1", 0.0))
-#
-#     room = get_room(code)
-#     if not room:
-#         return
-#
-#     old_pl = list(room.get("playlist", []))
-#
-#     # playlist에서 fileA, fileB 위치 찾기
-#     try:
-#         idxA = old_pl.index(fileA)
-#         idxB = old_pl.index(fileB)
-#     except ValueError:
-#         update_room(code, is_loading=False)
-#         return
-#
-#     # fileA~fileB 사이에 이전 믹스가 있으면 제거
-#     new_pl = []
-#     for i, p in enumerate(old_pl):
-#         if i == idxA:
-#             new_pl.append(p)
-#             new_pl.append(mix)  # fileA 바로 뒤에 새 mix 삽입
-#         elif idxA < i < idxB and "_mix" in os.path.basename(p):
-#             continue  # 옛날 mix는 버림
-#         else:
-#             new_pl.append(p)
-#
-#     update_room(
-#         code,
-#         playlist=new_pl,
-#         is_loading=False,
-#         pending_mix=mix,
-#         pending_from=fileA,
-#         mix_trigger_time=t1,
-#         pending_tail_target=fileB,  # mix 끝나면 넘어갈 대상 파일
-#         pending_tail_offset=float(result["tail_offset"])
-#     )
-
 
 def automix_replace_next(code, fileA, fileB):
-    room = get_room(code)
-    if not room:
+    if not get_room(code):
         return
 
-    update_room(code, is_loading=True)
+    change_loading(code, +1)
 
     room_dir = os.path.join(DATA_DIR, code)
     os.makedirs(room_dir, exist_ok=True)
@@ -193,48 +203,37 @@ def automix_replace_next(code, fileA, fileB):
         )
     except Exception as e:
         print("AUTOMIX ERROR:", e)
-        update_room(code, is_loading=False)
+        change_loading(code, -1)
         return
 
     newB_path = res["newB"]
-    t1 = float(res["t1"])
-    mix_offset = float(res["mix_offset"])
+    replaced = {"ok": False}
 
-    room = get_room(code)
-    if not room:
-        return
+    def fn(room):
+        room["loading_count"] = max(0, room["loading_count"] - 1)
+        pl = list(room["playlist"])
+        # 믹스하는 동안 A나 B가 지워졌거나, B가 이미 재생 중이면 교체하지 않는다
+        if fileA not in pl or fileB not in pl or room["current_file"] == fileB:
+            return {}
+        pl[pl.index(fileB)] = newB_path
+        mix_map = dict(room.get("mix_map", {}))
+        mix_map[fileA] = {
+            "t1": float(res["t1"]),
+            "offset": float(res["mix_offset"]),
+            "next": newB_path,
+        }
+        replaced["ok"] = True
+        return {"playlist": pl, "mix_map": mix_map}
 
-    pl = list(room.get("playlist", []))
+    mutate_room(code, fn)
 
-    # B -> B' 교체
+    # 사용되지 않는 쪽 파일 정리
+    stale = fileB if replaced["ok"] else newB_path
     try:
-        idxB = pl.index(fileB)
-        pl[idxB] = newB_path
-    except ValueError:
-        update_room(code, is_loading=False)
-        return
-
-    # 원본 B 제거
-    try:
-        if os.path.exists(fileB):
-            os.remove(fileB)
-    except:
+        if os.path.exists(stale):
+            os.remove(stale)
+    except OSError:
         pass
-
-    # --- 파일별 믹스정보 추가 ---
-    mix_map = room.get("mix_map", {})
-    mix_map[fileA] = {
-        "t1": t1,
-        "offset": mix_offset,
-        "next": newB_path
-    }
-
-    update_room(
-        code,
-        playlist=pl,
-        is_loading=False,
-        mix_map=mix_map
-    )
 
 
 # ============================
@@ -243,39 +242,30 @@ def automix_replace_next(code, fileA, fileB):
 
 def load_worker(code, url):
     try:
-        file_path = download_audio(url, code, f"track_{int(time.time())}")
+        file_path = download_audio(url, code, f"track_{uuid.uuid4().hex[:8]}")
     except Exception as e:
         print("DOWNLOAD ERROR:", e)
-        update_room(code, is_loading=False)
+        change_loading(code, -1)
         return
 
-    room = get_room(code)
-    if not room:
-        return
+    mix_pair = {}
 
-    playlist = list(room["playlist"])
-    playlist.append(file_path)
+    def fn(room):
+        room["loading_count"] = max(0, room["loading_count"] - 1)
+        playlist = room["playlist"] + [file_path]
+        changes = {"playlist": playlist}
+        if room["current_file"] is None:
+            changes["current_file"] = file_path
+            changes["position"] = 0.0
+        if room["automix_enabled"] and len(playlist) >= 2:
+            mix_pair["pair"] = (playlist[-2], playlist[-1])
+        return changes
 
-    kwargs = {
-        "playlist": playlist,
-        "is_loading": False
-    }
+    mutate_room(code, fn)
 
-    # 첫 트랙
-    if room["current_file"] is None:
-        kwargs["current_file"] = file_path
-        kwargs["position"] = 0.0
-
-    update_room(code, **kwargs)
-
-    # ★ 오토믹스 ON이면 바로 직전 곡과 믹스된 B’로 교체
-    room = get_room(code)
-    if room and room.get("automix_enabled"):
-        pl = list(room["playlist"])
-        if len(pl) >= 2:
-            fileA = pl[-2]  # 이전 곡
-            fileB = pl[-1]  # 방금 추가된 곡
-            run_async(automix_replace_next, code, fileA, fileB)
+    # 오토믹스 ON이면 직전 곡과 믹스된 B'로 교체
+    if "pair" in mix_pair:
+        run_async(automix_replace_next, code, *mix_pair["pair"])
 
 
 # ============================
@@ -298,17 +288,20 @@ def host():
 @app.route("/join", methods=["POST"])
 def join():
     code = request.form.get("code", "").upper().strip()
-    session["role"] = "guest"
-    session["room"] = code
+    if not get_room(code):
+        return "존재하지 않는 방", 404
+    # 자기가 만든 방에 다시 들어오는 경우는 호스트 유지
+    if not is_host(code):
+        session["role"] = "guest"
+        session["room"] = code
     return redirect(url_for("room_page", code=code))
 
 
 @app.route("/room/<code>")
 def room_page(code):
-    room = get_room(code)
-    if not room:
+    if not get_room(code):
         return "존재하지 않는 방", 404
-    role = session.get("role", "guest")
+    role = "host" if is_host(code) else "guest"
     return render_template("room.html", code=code, role=role)
 
 
@@ -321,28 +314,34 @@ def api_state(code):
     room = get_room(code)
     if not room:
         return jsonify({"error": "no room"}), 404
-    return jsonify(room)
+    return jsonify(client_view(room))
 
 
 @app.route("/api/set_state/<code>", methods=["POST"])
 def api_set_state(code):
-    role = session.get("role", "guest")
-    if role != "host":
+    if not is_host(code):
         return jsonify({"error": "host only"}), 403
 
     data = request.json or {}
-    # ★ 허용 키 확장
-    allowed = {k: data[k] for k in (
-        "position", "is_playing", "current_file",
-        "mix_trigger_time", "mix_offset",
-    ) if k in data}
 
-    if "current_file" in allowed:
-        pass  # 아무 것도 하지 마라
+    def fn(room):
+        changes = {}
+        if "position" in data:
+            try:
+                changes["position"] = max(0.0, float(data["position"]))
+            except (TypeError, ValueError):
+                pass
+        if "is_playing" in data:
+            changes["is_playing"] = bool(data["is_playing"])
+        if "current_file" in data:
+            path = resolve_file(room, data["current_file"])
+            if path:
+                changes["current_file"] = path
+        return changes
 
-    update_room(code, **allowed)
+    if mutate_room(code, fn) is None:
+        return jsonify({"error": "no room"}), 404
     return jsonify({"ok": True})
-
 
 
 # ============================
@@ -351,15 +350,17 @@ def api_set_state(code):
 
 @app.route("/api/load/<code>", methods=["POST"])
 def api_load(code):
-    role = session.get("role", "guest")
-    if role != "host":
+    if not is_host(code):
         return jsonify({"error": "host only"}), 403
 
     url = (request.json or {}).get("url")
     if not url:
         return jsonify({"error": "no url"}), 400
 
-    update_room(code, is_loading=True)
+    if not get_room(code):
+        return jsonify({"error": "no room"}), 404
+
+    change_loading(code, +1)
     run_async(load_worker, code, url)
 
     return jsonify({"ok": True})
@@ -371,26 +372,27 @@ def api_load(code):
 
 @app.route("/api/automix/<code>", methods=["POST"])
 def api_automix_toggle(code):
-    role = session.get("role", "guest")
-    if role != "host":
+    if not is_host(code):
         return jsonify({"error": "host only"}), 403
 
-    room = get_room(code)
-    if not room:
+    result = {}
+
+    def fn(room):
+        new_state = not room["automix_enabled"]
+        result["state"] = new_state
+        pl = room["playlist"]
+        # 처음 ON 했는데 플레이리스트가 이미 2곡 이상 → 마지막 두 곡 믹스
+        if new_state and len(pl) >= 2 and pl[-2] not in room.get("mix_map", {}):
+            result["pair"] = (pl[-2], pl[-1])
+        return {"automix_enabled": new_state}
+
+    if mutate_room(code, fn) is None:
         return jsonify({"error": "no room"}), 404
 
-    new_state = not room["automix_enabled"]
-    update_room(code, automix_enabled=new_state)
+    if "pair" in result:
+        run_async(automix_replace_next, code, *result["pair"])
 
-    # 처음 ON 했는데 playlist가 이미 2곡 → 바로 초기믹스
-    room = get_room(code)
-    if new_state and len(room["playlist"]) >= 2:
-        pl = list(room["playlist"])
-        fileA = pl[-2]
-        fileB = pl[-1]
-        run_async(automix_replace_next, code, fileA, fileB)
-
-    return jsonify({"automix_enabled": new_state})
+    return jsonify({"automix_enabled": result["state"]})
 
 
 # ============================
@@ -404,72 +406,42 @@ def stream_audio(code):
         return "no room", 404
 
     file_param = request.args.get("file")
+    if file_param:
+        # 이 방 플레이리스트에 있는 파일만 허용
+        path = resolve_file(room, file_param)
+    else:
+        path = room.get("current_file")
 
-    # 프리로드 등 특정 파일 직접 요청
-    if file_param and os.path.exists(file_param):
-        return send_file(file_param, mimetype="audio/mpeg")
-
-    # 기존: current_file 요청
-    if not room.get("current_file"):
+    if not path or not os.path.exists(path):
         return "no file", 404
 
-    return send_file(room["current_file"], mimetype="audio/mpeg")
+    return send_file(path, mimetype="audio/mpeg")
 
-
-
-# # ============================
-# # 연속 믹스 API
-# # ============================
-#
-# @app.route("/api/automix_next/<code>", methods=["POST"])
-# def api_automix_next(code):
-#     role = session.get("role", "guest")
-#     if role != "host":
-#         return jsonify({"error": "host only"}), 403
-#
-#     data = request.json or {}
-#     fileA = data.get("fileA")
-#     fileB = data.get("fileB")
-#
-#     # mix 세그먼트끼리면 그냥 무시 (무한 루프 방지)
-#     def is_mix_segment(path: str) -> bool:
-#         if not path:
-#             return False
-#         name = os.path.basename(path)
-#         return any(tag in name for tag in ["_1_head", "_2_tail", "_mix"])
-#
-#     if is_mix_segment(fileA) and is_mix_segment(fileB):
-#         return jsonify({"ok": True, "skipped": True})
-#
-#     run_async(automix_apply, code, fileA, fileB, False)
-#     return jsonify({"ok": True})
 
 @app.route("/api/remove_from_playlist/<code>", methods=["POST"])
 def api_remove_from_playlist(code):
-    role = session.get("role", "guest")
-    if role != "host":
+    if not is_host(code):
         return jsonify({"error": "host only"}), 403
-
-    room = get_room(code)
-    if not room:
-        return jsonify({"error": "no room"}), 404
 
     data = request.json or {}
     path = data.get("path")
     if not path:
         return jsonify({"error": "no path"}), 400
 
-    filename = os.path.basename(path)
+    filename = os.path.basename(str(path))
 
-    new_playlist = [
-        p for p in room["playlist"]
-        if os.path.basename(p) != filename
-    ]
+    def fn(room):
+        removed = [p for p in room["playlist"] if os.path.basename(p) == filename]
+        mix_map = {k: v for k, v in room.get("mix_map", {}).items() if k not in removed}
+        return {
+            "playlist": [p for p in room["playlist"] if p not in removed],
+            "mix_map": mix_map,
+        }
 
-    update_room(code, playlist=new_playlist)
+    if mutate_room(code, fn) is None:
+        return jsonify({"error": "no room"}), 404
 
     return jsonify({"ok": True})
-
 
 
 # ============================
@@ -478,5 +450,5 @@ if __name__ == "__main__":
     app.run(
         host="0.0.0.0",
         port=60000,
-        debug=True,
+        debug=os.environ.get("FLASK_DEBUG") == "1",
     )
