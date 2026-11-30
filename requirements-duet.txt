@@ -1,9 +1,13 @@
-# 듀엣 믹스 기능 전용 의존성 (requirements.txt 와 함께 설치)
+# 듀엣 믹스 추가 의존성 (requirements.txt 와 함께 설치)
+
+# 좌우음향 모드(앱의 DUET MIX 버튼, duet_cli.py 기본값)
+scipy
+# Rubber Band 기반 피치시프트 (키 맞춤 음질이 더 좋음). 없으면 librosa로 대체
+pedalboard
+
+# --- 아래는 duet_cli.py --mode vocal (보컬 분리 실험) 에서만 필요 ---
 # NVIDIA GPU(RTX 50 시리즈 포함)를 쓰려면 torch 를 CUDA 빌드로 먼저 설치:
 #   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
-torch
-torchaudio
-demucs
-scipy
-# 선택: 설치되어 있으면 Rubber Band 기반 피치시프트를 사용 (보컬 음질이 더 좋음)
-pedalboard
+# torch
+# torchaudio
+# demucs

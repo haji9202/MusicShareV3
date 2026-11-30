@@ -306,17 +306,23 @@ def duet_worker(code, main_url, sub_url):
 
         set_duet_status(code, "믹스 대기 중")
         with DUET_LOCK:
-            from duet import make_duet   # torch/demucs는 이 기능을 쓸 때만 로드
+            # 좌우음향 모드: 각 원곡 그대로 한쪽 귀에, 키가 낮은 곡만 높은 쪽 키로 맞춤
+            from duet import make_lr_duet
             out_path = os.path.join(DATA_DIR, code, f"duet_{tag}.mp3")
-            info = make_duet(main_path, sub_path, out_path,
-                             progress=lambda m: set_duet_status(code, m))
+            info = make_lr_duet(main_path, sub_path, out_path,
+                                progress=lambda m: set_duet_status(code, m))
         print("DUET:", info)
+
+        if info["pitch_shift"]:
+            who = "메인" if info["lower"] == "main" else "서브"
+            key_msg = f"{who} 곡 +{info['pitch_shift']}반음 키 맞춤"
+        else:
+            key_msg = "키 동일"
 
         def fn(room):
             room["loading_count"] = max(0, room["loading_count"] - 1)
             room["duet_status"] = (
-                f"완료: {info['lower'] == 'main' and '메인' or '서브'} 보컬 +{info['pitch_shift']}반음 "
-                f"({info['main_key']} / {info['sub_key']})"
+                f"완료: {key_msg} ({info['main_key']} / {info['sub_key']})"
             )
             changes = {"playlist": room["playlist"] + [out_path]}
             if room["current_file"] is None:

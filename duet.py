@@ -352,3 +352,88 @@ def make_duet(main_path, sub_path, out_path, *, pan_amount=0.8, low_inst_db=-18.
         "align_inlier_ratio": round(inlier, 2),
         "duration_sec": round(n / SR, 1),
     }
+
+
+############################################################
+# 6. 좌우음향 모드 (원곡 보존): 각 곡을 그대로 한쪽 귀에
+############################################################
+
+def make_lr_duet(main_path, sub_path, out_path, *, match_key=True, pan_amount=1.0,
+                 progress=None):
+    """
+    레퍼런스 '좌우음향' 영상 방식.
+      - 메인 원곡 전체 = 왼쪽, 서브 원곡 전체 = 오른쪽 (분리/반주감쇠/리버브 없음)
+      - 서브를 메인 타임라인에 맞춰 정렬하고, 두 쪽 음량을 맞춤
+      - match_key=True 이면 키가 낮은 쪽 곡 전체를 높은 쪽 키로 피치시프트
+        (가까운 음정 방향으로 판단: 차이가 6반음 이하인 쪽을 '위'로 본다)
+    torch/demucs 없이 동작한다.
+    """
+    _log(progress, "곡 불러오는 중")
+    ym, _ = librosa.load(main_path, sr=SR, mono=True)
+    ys, _ = librosa.load(sub_path, sr=SR, mono=True)
+
+    _log(progress, "키 분석 중")
+    cm, cs = _chroma(ym), _chroma(ys)
+    key_m, key_s = detect_key(cm), detect_key(cs)
+    k, _ = key_offset(cm, cs)                 # 서브 = 메인 + k 반음 (mod 12)
+    main_is_lower = k <= 6
+    shift = (k if main_is_lower else 12 - k) % 12
+
+    _log(progress, "시간 정렬 중")
+    tm, ts = align_path(cm, np.roll(cs, -k, axis=0))
+    a, b, resid, inlier = fit_linear(tm, ts)
+    length = len(ym)
+    if resid < 0.08 and inlier >= 0.5:
+        mode = "linear"
+        if abs(a - 1) > 0.003:
+            ys = librosa.effects.time_stretch(y=ys, rate=a)
+            offset = b / a
+        else:
+            offset = b
+        offset = refine_offset(ym, ys, offset)
+        ys = _shift(ys, offset, length)
+    else:
+        mode = "piecewise"
+        offset = None
+        ys = warp_piecewise(ys, tm, ts, length)
+
+    if match_key and shift:
+        _log(progress, f"{'메인' if main_is_lower else '서브'} 곡 +{shift}반음 키 맞춤")
+        if main_is_lower:
+            ym = pitch_shift(ym, shift)[:length]
+        else:
+            ys = pitch_shift(ys, shift)[:length]
+
+    # 음량 맞춤: 소리가 나는 구간의 RMS 기준
+    def active_rms(x):
+        fr = librosa.feature.rms(y=x, frame_length=4096, hop_length=2048)[0]
+        fr = fr[fr > np.percentile(fr, 30)]
+        return float(np.sqrt(np.mean(fr ** 2))) + 1e-9
+    target = max(active_rms(ym), active_rms(ys))
+    ym = ym * (target / active_rms(ym))
+    ys = ys * (target / active_rms(ys))
+
+    n = min(len(ym), len(ys))
+    mix = pan(ym[:n], -pan_amount) + pan(ys[:n], +pan_amount)
+    peak = np.max(np.abs(mix))
+    if peak > 0.98:
+        mix *= 0.98 / peak
+
+    _log(progress, "저장 중")
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    sf.write(out_path, mix.T, SR)
+
+    return {
+        "out": out_path,
+        "mode": "lr",
+        "main_key": key_m["name"],
+        "sub_key": key_s["name"],
+        "sub_minus_main_semitones": k,
+        "lower": "main" if main_is_lower else "sub",
+        "pitch_shift": shift if match_key else 0,
+        "align_mode": mode,
+        "tempo_ratio": round(a, 4),
+        "offset_sec": None if offset is None else round(offset, 3),
+        "align_residual_sec": round(resid, 3),
+        "duration_sec": round(n / SR, 1),
+    }
