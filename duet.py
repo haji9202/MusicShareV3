@@ -1,0 +1,354 @@
+"""
+듀엣 믹스 엔진
+
+같은 노래의 두 버전(메인/서브)을 받아:
+  1. Demucs로 각 버전을 보컬 / 반주로 분리
+  2. 반주의 화성(chroma)으로 두 버전의 키 차이를 구하고
+  3. 보컬 음높이(f0)로 "목소리가 낮은 쪽"을 판별
+  4. 낮은 쪽 보컬(+줄인 반주)을 높은 쪽 키로 피치시프트하고 리버브(에코)를 더함
+  5. 서브를 메인 타임라인에 맞춰 시간 정렬(DTW)
+  6. 메인은 왼쪽, 서브는 오른쪽으로 패닝한 스테레오 파일로 저장
+
+무거운 의존성(torch, demucs)은 함수 안에서 import 해서,
+이 모듈을 쓰지 않으면 앱이 torch 없이도 동작한다.
+"""
+import os
+import threading
+
+import numpy as np
+import librosa
+import soundfile as sf
+from scipy.signal import fftconvolve
+
+SR = 44100            # 출력/분리 샘플레이트 (htdemucs 기본값)
+ANALYSIS_SR = 22050   # 키/정렬 분석용
+HOP = 2048            # 정렬용 chroma hop (약 93ms)
+
+KEY_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+_KS_MAJ = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
+_KS_MIN = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
+
+_MODEL = None
+_MODEL_LOCK = threading.Lock()
+
+
+def _log(progress, msg):
+    if progress:
+        progress(msg)
+    print("[duet]", msg)
+
+
+############################################################
+# 1. 음원 분리 (Demucs)
+############################################################
+
+def _get_model(device):
+    global _MODEL
+    with _MODEL_LOCK:
+        if _MODEL is None:
+            from demucs.pretrained import get_model
+            m = get_model("htdemucs")
+            m.eval()
+            _MODEL = m
+        _MODEL.to(device)
+        return _MODEL
+
+
+def separate(y_stereo, device):
+    """y_stereo: (2, n) float32 @ SR -> (vocals(2,n), accompaniment(2,n))"""
+    import torch
+    from demucs.apply import apply_model
+
+    model = _get_model(device)
+    wav = torch.from_numpy(np.ascontiguousarray(y_stereo, dtype=np.float32))
+    ref = wav.mean(0)
+    mean, std = ref.mean(), ref.std() + 1e-8
+    with torch.no_grad():
+        out = apply_model(model, ((wav - mean) / std)[None], device=device,
+                          shifts=1, split=True, overlap=0.25, progress=False)[0]
+    out = (out * std + mean).cpu().numpy()
+    vi = model.sources.index("vocals")
+    vocals = out[vi]
+    accomp = out.sum(axis=0) - vocals
+    return vocals.astype(np.float32), accomp.astype(np.float32)
+
+
+############################################################
+# 2. 키 / 음높이 분석
+############################################################
+
+def _chroma(y_mono):
+    y = librosa.resample(y_mono, orig_sr=SR, target_sr=ANALYSIS_SR)
+    return librosa.feature.chroma_cqt(y=y, sr=ANALYSIS_SR, hop_length=HOP)
+
+
+def detect_key(chroma):
+    v = chroma.mean(axis=1)
+    best = None
+    for mode, prof in (("major", _KS_MAJ), ("minor", _KS_MIN)):
+        for k in range(12):
+            r = float(np.corrcoef(v, np.roll(prof, k))[0, 1])
+            if best is None or r > best[0]:
+                best = (r, k, mode)
+    return {"tonic": best[1], "mode": best[2], "name": f"{KEY_NAMES[best[1]]} {best[2]}",
+            "confidence": best[0]}
+
+
+def key_offset(chroma_main, chroma_sub):
+    """서브가 메인보다 몇 반음(0~11) 위의 키인지. np.roll(chroma_sub, -k) ≈ chroma_main"""
+    m, s = chroma_main.mean(axis=1), chroma_sub.mean(axis=1)
+    scores = [float(np.corrcoef(m, np.roll(s, -k))[0, 1]) for k in range(12)]
+    return int(np.argmax(scores)), scores
+
+
+def vocal_pitch_midi(vocals_mono, max_seconds=60.0):
+    """보컬이 큰 구간 위주로 최대 max_seconds 만큼 pyin -> 유성음 f0 중앙값(MIDI)"""
+    sr = 16000
+    y = librosa.resample(vocals_mono, orig_sr=SR, target_sr=sr)
+    seg = 5 * sr
+    n = len(y) // seg
+    if n == 0:
+        chunks = [y]
+    else:
+        rms = [float(np.sqrt(np.mean(y[i * seg:(i + 1) * seg] ** 2))) for i in range(n)]
+        top = sorted(np.argsort(rms)[::-1][:max(1, int(max_seconds // 5))])
+        chunks = [y[i * seg:(i + 1) * seg] for i in top]
+    f0, voiced, _ = librosa.pyin(np.concatenate(chunks), fmin=70, fmax=1100, sr=sr,
+                                 frame_length=2048, hop_length=512)
+    f0 = f0[voiced & ~np.isnan(f0)]
+    if len(f0) == 0:
+        return None
+    return float(np.median(librosa.hz_to_midi(f0)))
+
+
+############################################################
+# 3. 시간 정렬 (서브 -> 메인 타임라인)
+############################################################
+
+def align_path(chroma_main, chroma_sub_rolled):
+    """DTW 경로를 (메인 시간, 서브 시간) 초 단위 배열로"""
+    _, wp = librosa.sequence.dtw(X=chroma_main, Y=chroma_sub_rolled, metric="cosine")
+    wp = wp[::-1]
+    t = HOP / ANALYSIS_SR
+    return wp[:, 0] * t, wp[:, 1] * t
+
+
+def fit_linear(tm, ts):
+    """ts ≈ a*tm + b 를 이상치 제거하며 추정. (a, b, 잔차 중앙값)"""
+    mask = np.ones(len(tm), bool)
+    for _ in range(3):
+        a, b = np.polyfit(tm[mask], ts[mask], 1)
+        res = np.abs(ts - (a * tm + b))
+        thr = max(0.25, 3 * float(np.median(res[mask])))
+        mask = res < thr
+    a, b = np.polyfit(tm[mask], ts[mask], 1)
+    res = np.abs(ts - (a * tm + b))
+    return float(a), float(b), float(np.median(res[mask])), float(mask.mean())
+
+
+def refine_offset(ref_mono, y_mono, approx_shift, search=0.3):
+    """onset envelope 상호상관으로 approx_shift(초) 주변을 정밀 탐색"""
+    hop = 64
+    sr = ANALYSIS_SR
+    a = librosa.onset.onset_strength(y=librosa.resample(ref_mono, orig_sr=SR, target_sr=sr), sr=sr, hop_length=hop)
+    b = librosa.onset.onset_strength(y=librosa.resample(y_mono, orig_sr=SR, target_sr=sr), sr=sr, hop_length=hop)
+    fr = sr / hop
+    best, best_s = -np.inf, approx_shift
+    for s in np.arange(approx_shift - search, approx_shift + search, 1 / fr):
+        k = int(round(s * fr))
+        if k >= 0:
+            x, z = a[:len(b) - k] if len(b) - k > 0 else a[:0], b[k:]
+        else:
+            x, z = a[-k:], b
+        n = min(len(x), len(z))
+        if n < fr * 10:
+            continue
+        c = float(np.dot(x[:n] - x[:n].mean(), z[:n] - z[:n].mean()))
+        if c > best:
+            best, best_s = c, s
+    return float(best_s)
+
+
+def _shift(y, offset_sec, length):
+    """out(t) = y(t + offset_sec), 길이 length 로 맞춤 (multi-channel 지원)"""
+    k = int(round(offset_sec * SR))
+    if k >= 0:
+        y = y[..., k:]
+    else:
+        pad = [(0, 0)] * (y.ndim - 1) + [(-k, 0)]
+        y = np.pad(y, pad)
+    if y.shape[-1] >= length:
+        return y[..., :length]
+    pad = [(0, 0)] * (y.ndim - 1) + [(0, length - y.shape[-1])]
+    return np.pad(y, pad)
+
+
+def warp_piecewise(y, tm, ts, length, seg_sec=2.0, xfade=1024):
+    """DTW 경로를 따라 구간별로 time-stretch (편곡/템포가 달라 선형 정렬이 안 될 때)"""
+    order = np.argsort(tm)
+    tm, ts = tm[order], np.maximum.accumulate(ts[order])
+    out = np.zeros(length, np.float32)
+    seg = int(seg_sec * SR)
+    win_in = np.linspace(0, 1, xfade, dtype=np.float32)
+    for start in range(0, length, seg):
+        end = min(start + seg, length)
+        s0 = float(np.interp(start / SR, tm, ts)) * SR
+        s1 = float(np.interp(end / SR, tm, ts)) * SR
+        src = y[int(s0):int(s1) + xfade]
+        tgt_len = end - start + xfade
+        if len(src) < 64:
+            continue
+        rate = len(src) / tgt_len
+        piece = librosa.effects.time_stretch(y=src, rate=rate) if abs(rate - 1) > 0.01 else src
+        piece = np.pad(piece, (0, max(0, tgt_len - len(piece))))[:tgt_len].astype(np.float32)
+        if start > 0:
+            piece[:xfade] *= win_in
+            out[start:start + xfade] *= win_in[::-1]
+        stop = min(start + tgt_len, length)
+        out[start:stop] += piece[:stop - start]
+    return out
+
+
+############################################################
+# 4. 효과 (피치시프트 / 리버브 / 패닝)
+############################################################
+
+def pitch_shift(y, n_steps):
+    if n_steps == 0:
+        return y
+    try:
+        from pedalboard import Pedalboard, PitchShift   # Rubber Band 기반, 보컬 음질이 더 좋음
+        return Pedalboard([PitchShift(semitones=float(n_steps))])(y.astype(np.float32), SR)
+    except ImportError:
+        return librosa.effects.pitch_shift(y=y, sr=SR, n_steps=float(n_steps))
+
+
+def add_reverb(y, wet=0.25, decay_sec=1.8, seed=0):
+    """지수 감쇠 노이즈 임펄스로 만든 간단한 홀 리버브"""
+    if wet <= 0:
+        return y
+    rng = np.random.default_rng(seed)
+    n = int(decay_sec * SR)
+    t = np.arange(n) / SR
+    ir = rng.standard_normal(n) * np.exp(-6.9 * t / decay_sec)   # -60dB @ decay_sec
+    ir[: int(0.02 * SR)] = 0                                    # 20ms pre-delay
+    ir /= np.sqrt(np.sum(ir ** 2)) + 1e-9
+    tail = fftconvolve(y, ir)[: len(y)].astype(np.float32)
+    tail *= np.sqrt(np.mean(y ** 2)) / (np.sqrt(np.mean(tail ** 2)) + 1e-9)
+    return (1 - wet) * y + wet * tail
+
+
+def pan(mono, position):
+    """position: -1(왼쪽) ~ +1(오른쪽), constant-power"""
+    theta = (position + 1) * np.pi / 4
+    return np.stack([mono * np.cos(theta), mono * np.sin(theta)])
+
+
+def _rms(x):
+    return float(np.sqrt(np.mean(np.square(x)))) + 1e-9
+
+
+############################################################
+# 5. 전체 파이프라인
+############################################################
+
+def make_duet(main_path, sub_path, out_path, *, pan_amount=0.8, low_inst_db=-18.0,
+              reverb_wet=0.25, device=None, progress=None):
+    """
+    main_path: 메인(왼쪽, 기준 타임라인), sub_path: 서브(오른쪽)
+    반환: 처리 결과 정보 dict
+    """
+    import torch
+    if device is None:
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+
+    _log(progress, "곡 불러오는 중")
+    ym, _ = librosa.load(main_path, sr=SR, mono=False)
+    ys, _ = librosa.load(sub_path, sr=SR, mono=False)
+    ym = np.atleast_2d(ym); ys = np.atleast_2d(ys)
+    if ym.shape[0] == 1: ym = np.repeat(ym, 2, 0)
+    if ys.shape[0] == 1: ys = np.repeat(ys, 2, 0)
+
+    _log(progress, f"보컬/반주 분리 중 ({device})")
+    vm, am = separate(ym, device)
+    vs, as_ = separate(ys, device)
+    vm1, am1, vs1, as1 = vm.mean(0), am.mean(0), vs.mean(0), as_.mean(0)
+
+    _log(progress, "키 분석 중")
+    cm, cs = _chroma(am1), _chroma(as1)
+    key_m, key_s = detect_key(cm), detect_key(cs)
+    k, _ = key_offset(cm, cs)              # 서브 = 메인 + k 반음 (mod 12)
+    pm, ps = vocal_pitch_midi(vm1), vocal_pitch_midi(vs1)
+    if pm is None or ps is None:
+        raise RuntimeError("보컬 음높이를 찾지 못했습니다")
+    main_is_lower = pm <= ps
+    # 낮은 쪽을 높은 쪽 키로 '올리는' 반음 수
+    shift = k if main_is_lower else (12 - k) % 12
+
+    _log(progress, "시간 정렬 중")
+    cs_rolled = np.roll(cs, -k, axis=0)
+    tm, ts = align_path(cm, cs_rolled)
+    a, b, resid, inlier = fit_linear(tm, ts)
+    length = ym.shape[1]
+    # 반주 stem은 인트로/아웃트로의 무음 구간 때문에 DTW 경로 일부가 흔들리므로
+    # 절반 이상이 직선 위에 정확히 있으면 같은 편곡(템포 일정)으로 본다
+    if resid < 0.08 and inlier >= 0.5:
+        mode = "linear"
+        if abs(a - 1) > 0.003:
+            vs1 = librosa.effects.time_stretch(y=vs1, rate=a)
+            as1 = librosa.effects.time_stretch(y=as1, rate=a)
+            sub_full = librosa.effects.time_stretch(y=ys.mean(0), rate=a)
+            offset = b / a
+        else:
+            sub_full = ys.mean(0)
+            offset = b
+        offset = refine_offset(am1, as1, offset)
+        vs1, as1, sub_full = (_shift(x, offset, length) for x in (vs1, as1, sub_full))
+    else:
+        mode = "piecewise"
+        offset = None
+        vs1 = warp_piecewise(vs1, tm, ts, length)
+        as1 = warp_piecewise(as1, tm, ts, length)
+        sub_full = vs1 + as1
+
+    _log(progress, f"{'메인' if main_is_lower else '서브'} 보컬 +{shift}반음 피치시프트 / 리버브")
+    inst_gain = 10 ** (low_inst_db / 20)
+    if main_is_lower:
+        low_v, low_a, high_v, high_full = vm1, am1, vs1, sub_full
+    else:
+        low_v, low_a, high_v, high_full = vs1, as1, vm1, ym.mean(0)
+
+    low_v = pitch_shift(low_v, shift)
+    low_a = pitch_shift(low_a, shift) * inst_gain if inst_gain > 1e-3 else np.zeros_like(low_v)
+    # 낮은 쪽 보컬 크기를 높은 쪽 보컬 크기에 맞춤
+    low_v = low_v * (_rms(high_v) / _rms(low_v))
+    low_v = add_reverb(low_v, wet=reverb_wet)
+    m = min(len(low_v), len(low_a))
+    low_side = low_v[:m] + low_a[:m]
+
+    main_side, sub_side = (low_side, high_full) if main_is_lower else (high_full, low_side)
+    n = min(length, len(main_side), len(sub_side))
+    mix = pan(main_side[:n], -pan_amount) + pan(sub_side[:n], +pan_amount)
+    mix *= 0.98 / (np.max(np.abs(mix)) + 1e-9)
+
+    _log(progress, "저장 중")
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    sf.write(out_path, mix.T, SR)
+
+    return {
+        "out": out_path,
+        "device": device,
+        "main_key": key_m["name"],
+        "sub_key": key_s["name"],
+        "sub_minus_main_semitones": k,
+        "main_vocal_midi": round(pm, 1),
+        "sub_vocal_midi": round(ps, 1),
+        "lower": "main" if main_is_lower else "sub",
+        "pitch_shift": shift,
+        "align_mode": mode,
+        "tempo_ratio": round(a, 4),
+        "offset_sec": None if offset is None else round(offset, 3),
+        "align_residual_sec": round(resid, 3),
+        "align_inlier_ratio": round(inlier, 2),
+        "duration_sec": round(n / SR, 1),
+    }

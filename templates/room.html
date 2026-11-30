@@ -58,6 +58,22 @@
                 <input id="url" type="text" placeholder="YouTube URL 입력">
             </div>
         </div>
+
+        <div class="form-row duet-block">
+            <div class="playlist-title">듀엣 믹스 (같은 노래 두 버전 → 좌우)</div>
+            <div class="row">
+                <label>메인 (왼쪽)</label>
+                <input id="duetMainUrl" type="text" placeholder="메인 YouTube URL">
+            </div>
+            <div class="row">
+                <label>서브 (오른쪽)</label>
+                <input id="duetSubUrl" type="text" placeholder="서브 YouTube URL">
+            </div>
+            <div class="duet-actions">
+                <button id="duetBtn" class="btn">DUET MIX</button>
+                <span id="duetStatus" class="duet-status"></span>
+            </div>
+        </div>
         {% else %}
         <div class="guest-overlay">호스트 조작을 따르는 중...</div>
         {% endif %}

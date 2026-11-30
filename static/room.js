@@ -7,6 +7,8 @@ const loadBtn       = document.getElementById("loadBtn");
 const automixBtn    = document.getElementById("automixBtn");
 const playlistEl    = document.getElementById("playlist");
 const loadingLabel  = document.getElementById("loadingLabel");
+const duetBtn       = document.getElementById("duetBtn");
+const duetStatusEl  = document.getElementById("duetStatus");
 
 const currentTimeLabel = document.getElementById("currentTimeLabel");
 const durationLabel    = document.getElementById("durationLabel");
@@ -275,6 +277,12 @@ async function refreshState() {
             loadingLabel.style.display = "none";
         }
 
+        // 듀엣 믹스 UI
+        if (duetBtn && ROLE === "host") {
+            duetBtn.disabled = !!s.is_loading;
+            duetStatusEl.textContent = s.duet_status || "";
+        }
+
         // 플레이리스트 UI
         updatePlaylistView(s);
 
@@ -505,5 +513,37 @@ if (automixBtn) {
                 automixBtn.textContent = res.automix_enabled ? "AUTOMIX ON" : "AUTOMIX OFF";
             })
             .catch(console.error);
+    };
+}
+
+// === 듀엣 믹스 버튼 (호스트만) ===
+if (duetBtn) {
+    duetBtn.onclick = function () {
+        if (ROLE !== "host") return;
+        const mainUrl = document.getElementById("duetMainUrl").value.trim();
+        const subUrl  = document.getElementById("duetSubUrl").value.trim();
+        if (!mainUrl || !subUrl) {
+            duetStatusEl.textContent = "메인/서브 URL을 모두 입력하세요";
+            return;
+        }
+        duetBtn.disabled = true;
+        duetStatusEl.textContent = "요청 중...";
+        fetch(`/api/duet/${ROOM_CODE}`, {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            credentials: "include",
+            body: JSON.stringify({ main_url: mainUrl, sub_url: subUrl })
+        })
+            .then(r => r.json())
+            .then(res => {
+                if (res.error) {
+                    duetStatusEl.textContent = res.error;
+                    duetBtn.disabled = false;
+                }
+            })
+            .catch(e => {
+                console.error(e);
+                duetBtn.disabled = false;
+            });
     };
 }

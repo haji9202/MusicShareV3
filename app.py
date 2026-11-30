@@ -22,6 +22,7 @@ os.makedirs(DATA_DIR, exist_ok=True)
 
 ROOMS = {}
 ROOM_LOCK = Lock()
+DUET_LOCK = Lock()   # 듀엣 믹스는 GPU를 많이 써서 한 번에 하나씩
 
 
 # ===========================
@@ -81,6 +82,7 @@ def create_room():
             "loading_count": 0,
             "automix_enabled": False,
             "mix_map": {},
+            "duet_status": None,
         }
     return code
 
@@ -178,6 +180,7 @@ def client_view(room):
             b(k): {**v, "next": b(v.get("next"))}
             for k, v in room.get("mix_map", {}).items()
         },
+        "duet_status": room.get("duet_status"),
     }
 
 
@@ -266,6 +269,74 @@ def load_worker(code, url):
     # 오토믹스 ON이면 직전 곡과 믹스된 B'로 교체
     if "pair" in mix_pair:
         run_async(automix_replace_next, code, *mix_pair["pair"])
+
+
+# ============================
+# 듀엣 믹스 (같은 노래 두 버전 → 좌우 듀엣)
+# ============================
+
+def set_duet_status(code, msg):
+    def fn(room):
+        room["duet_status"] = msg
+        return None
+    mutate_room(code, fn)
+
+
+def download_with_retry(url, code, name, tries=3):
+    last = None
+    for _ in range(tries):
+        try:
+            return download_audio(url, code, name)
+        except Exception as e:   # 유튜브 403이 간헐적으로 발생
+            last = e
+            time.sleep(2)
+    raise last
+
+
+def duet_worker(code, main_url, sub_url):
+    tag = uuid.uuid4().hex[:8]
+    tmp_files = []
+    try:
+        set_duet_status(code, "메인 곡 다운로드 중")
+        main_path = download_with_retry(main_url, code, f"duetsrc_{tag}_main")
+        tmp_files.append(main_path)
+        set_duet_status(code, "서브 곡 다운로드 중")
+        sub_path = download_with_retry(sub_url, code, f"duetsrc_{tag}_sub")
+        tmp_files.append(sub_path)
+
+        set_duet_status(code, "믹스 대기 중")
+        with DUET_LOCK:
+            from duet import make_duet   # torch/demucs는 이 기능을 쓸 때만 로드
+            out_path = os.path.join(DATA_DIR, code, f"duet_{tag}.mp3")
+            info = make_duet(main_path, sub_path, out_path,
+                             progress=lambda m: set_duet_status(code, m))
+        print("DUET:", info)
+
+        def fn(room):
+            room["loading_count"] = max(0, room["loading_count"] - 1)
+            room["duet_status"] = (
+                f"완료: {info['lower'] == 'main' and '메인' or '서브'} 보컬 +{info['pitch_shift']}반음 "
+                f"({info['main_key']} / {info['sub_key']})"
+            )
+            changes = {"playlist": room["playlist"] + [out_path]}
+            if room["current_file"] is None:
+                changes["current_file"] = out_path
+                changes["position"] = 0.0
+            return changes
+        mutate_room(code, fn)
+    except Exception as e:
+        print("DUET ERROR:", repr(e))
+        def fn(room):
+            room["loading_count"] = max(0, room["loading_count"] - 1)
+            room["duet_status"] = f"실패: {e}"
+            return None
+        mutate_room(code, fn)
+    finally:
+        for f in tmp_files:
+            try:
+                os.remove(f)
+            except OSError:
+                pass
 
 
 # ============================
@@ -363,6 +434,30 @@ def api_load(code):
     change_loading(code, +1)
     run_async(load_worker, code, url)
 
+    return jsonify({"ok": True})
+
+
+# ============================
+# DUET MIX
+# ============================
+
+@app.route("/api/duet/<code>", methods=["POST"])
+def api_duet(code):
+    if not is_host(code):
+        return jsonify({"error": "host only"}), 403
+
+    data = request.json or {}
+    main_url = (data.get("main_url") or "").strip()
+    sub_url = (data.get("sub_url") or "").strip()
+    if not main_url or not sub_url:
+        return jsonify({"error": "메인/서브 URL을 모두 입력하세요"}), 400
+
+    if not get_room(code):
+        return jsonify({"error": "no room"}), 404
+
+    change_loading(code, +1)
+    set_duet_status(code, "시작")
+    run_async(duet_worker, code, main_url, sub_url)
     return jsonify({"ok": True})
 
 

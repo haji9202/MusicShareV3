@@ -197,6 +197,23 @@ input[type="range"]::-webkit-slider-thumb {
     color: #e5e7eb;
 }
 
+.duet-block {
+    padding-top: 14px;
+    border-top: 1px solid #1f2937;
+}
+.duet-block .row label {
+    width: 90px;
+}
+.duet-actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+.duet-status {
+    font-size: 12px;
+    color: #9ca3af;
+}
+
 .guest-overlay {
     margin-top: 10px;
     font-size: 12px;

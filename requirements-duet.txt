@@ -1,0 +1,9 @@
+# 듀엣 믹스 기능 전용 의존성 (requirements.txt 와 함께 설치)
+# NVIDIA GPU(RTX 50 시리즈 포함)를 쓰려면 torch 를 CUDA 빌드로 먼저 설치:
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
+torch
+torchaudio
+demucs
+scipy
+# 선택: 설치되어 있으면 Rubber Band 기반 피치시프트를 사용 (보컬 음질이 더 좋음)
+pedalboard
