@@ -532,7 +532,11 @@ if (duetBtn) {
             method: "POST",
             headers: {"Content-Type": "application/json"},
             credentials: "include",
-            body: JSON.stringify({ main_url: mainUrl, sub_url: subUrl })
+            body: JSON.stringify({
+                main_url: mainUrl,
+                sub_url: subUrl,
+                match_key: document.getElementById("duetKeyMatch").checked
+            })
         })
             .then(r => r.json())
             .then(res => {

@@ -293,7 +293,7 @@ def download_with_retry(url, code, name, tries=3):
     raise last
 
 
-def duet_worker(code, main_url, sub_url):
+def duet_worker(code, main_url, sub_url, match_key=True):
     tag = uuid.uuid4().hex[:8]
     tmp_files = []
     try:
@@ -309,13 +309,15 @@ def duet_worker(code, main_url, sub_url):
             # 좌우음향 모드: 각 원곡 그대로 한쪽 귀에, 키가 낮은 곡만 높은 쪽 키로 맞춤
             from duet import make_lr_duet
             out_path = os.path.join(DATA_DIR, code, f"duet_{tag}.mp3")
-            info = make_lr_duet(main_path, sub_path, out_path,
+            info = make_lr_duet(main_path, sub_path, out_path, match_key=match_key,
                                 progress=lambda m: set_duet_status(code, m))
         print("DUET:", info)
 
         if info["pitch_shift"]:
             who = "메인" if info["lower"] == "main" else "서브"
             key_msg = f"{who} 곡 +{info['pitch_shift']}반음 키 맞춤"
+        elif not match_key:
+            key_msg = "키 맞춤 끔 (원키 그대로)"
         else:
             key_msg = "키 동일"
 
@@ -455,6 +457,7 @@ def api_duet(code):
     data = request.json or {}
     main_url = (data.get("main_url") or "").strip()
     sub_url = (data.get("sub_url") or "").strip()
+    match_key = bool(data.get("match_key", True))
     if not main_url or not sub_url:
         return jsonify({"error": "메인/서브 URL을 모두 입력하세요"}), 400
 
@@ -463,7 +466,7 @@ def api_duet(code):
 
     change_loading(code, +1)
     set_duet_status(code, "시작")
-    run_async(duet_worker, code, main_url, sub_url)
+    run_async(duet_worker, code, main_url, sub_url, match_key)
     return jsonify({"ok": True})
 
 
