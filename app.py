@@ -533,19 +533,45 @@ def api_remove_from_playlist(code):
         return jsonify({"error": "no path"}), 400
 
     filename = os.path.basename(str(path))
+    delete_file = bool(data.get("delete_file"))   # 사용자가 직접 삭제한 경우 디스크 파일도 지움
+    removed_paths = []
 
     def fn(room):
-        removed = [p for p in room["playlist"] if os.path.basename(p) == filename]
-        mix_map = {k: v for k, v in room.get("mix_map", {}).items() if k not in removed}
-        return {
-            "playlist": [p for p in room["playlist"] if p not in removed],
-            "mix_map": mix_map,
+        pl = room["playlist"]
+        removed = [p for p in pl if os.path.basename(p) == filename]
+        if not removed:
+            return {}
+        removed_paths.extend(removed)
+        new_pl = [p for p in pl if p not in removed]
+        # 지운 곡에서 출발하거나, 지운 곡으로 넘어가는 오토믹스 전환은 모두 제거
+        mix_map = {
+            k: v for k, v in room.get("mix_map", {}).items()
+            if k not in removed and v.get("next") not in removed
         }
+        changes = {"playlist": new_pl, "mix_map": mix_map}
+
+        # 재생 중인 곡을 지우면 바로 다음 곡으로, 다음 곡이 없으면 첫 곡에서 정지
+        cur = room["current_file"]
+        if cur in removed and new_pl:
+            idx = pl.index(cur)
+            nxt = next((p for p in pl[idx + 1:] if p not in removed), None)
+            if nxt:
+                changes.update(current_file=nxt, position=0.0)
+            else:
+                changes.update(current_file=new_pl[0], position=0.0, is_playing=False)
+        return changes
 
     if mutate_room(code, fn) is None:
         return jsonify({"error": "no room"}), 404
 
-    return jsonify({"ok": True})
+    if delete_file:
+        for p in removed_paths:
+            try:
+                os.remove(p)
+            except OSError:
+                pass   # 게스트가 스트리밍 중이라 잠겨 있으면 남겨둠
+
+    return jsonify({"ok": True, "removed": len(removed_paths)})
 
 
 # ============================

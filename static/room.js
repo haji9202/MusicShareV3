@@ -72,22 +72,95 @@ function formatTime(t) {
     return `${Math.floor(t / 60)}:${("0" + (t % 60)).slice(-2)}`;
 }
 
+let lastPlaylistKey = null;
+
 function updatePlaylistView(state) {
     if (!playlistEl || !state.playlist) return;
-    playlistEl.innerHTML = "";
 
     const list    = state.playlist;
     const current = state.current_file;
 
+    // 0.5초마다 다시 그리면 삭제 버튼 클릭이 씹힐 수 있어 바뀌었을 때만 갱신
+    const key = JSON.stringify([list, current]);
+    if (key === lastPlaylistKey) return;
+    lastPlaylistKey = key;
+
+    playlistEl.innerHTML = "";
     list.forEach(path => {
         const li   = document.createElement("li");
         const name = path.split(/[\\/]/).pop();
-        li.textContent = name;
+
+        const label = document.createElement("span");
+        label.className   = "track-name";
+        label.textContent = name;
+        li.appendChild(label);
+
         if (current && current === path) {
             li.classList.add("current");
         }
+
+        if (ROLE === "host") {
+            const del = document.createElement("button");
+            del.className   = "track-delete";
+            del.textContent = "✕";
+            del.title       = "플레이리스트에서 삭제";
+            del.onclick = (e) => {
+                e.stopPropagation();
+                deleteTrack(name, del);
+            };
+            li.appendChild(del);
+        }
         playlistEl.appendChild(li);
     });
+}
+
+// === 플레이리스트 곡 삭제 (호스트만) ===
+async function deleteTrack(name, btn) {
+    if (ROLE !== "host") return;
+    if (btn) btn.disabled = true;
+
+    const wasCurrent = (name === currentPath);
+    if (wasCurrent) {
+        // 전환 중 표시: 오토믹스 전환/자연 종료 처리와 겹치지 않게
+        switching = true;
+        stopCurrentSource();
+        isPlaying = false;
+    }
+
+    try {
+        const r = await fetch(`/api/remove_from_playlist/${ROOM_CODE}`, {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            credentials: "include",
+            body: JSON.stringify({ path: name, delete_file: true })
+        });
+        const res = await r.json();
+        if (res.error) {
+            console.error(res.error);
+            if (btn) btn.disabled = false;
+            return;
+        }
+        bufferCache.delete(name);
+
+        if (wasCurrent) {
+            // 서버가 정한 다음 곡(없으면 첫 곡에서 정지)으로 이동
+            const s = await (await fetch(`/api/state/${ROOM_CODE}`, { credentials: "include" })).json();
+            lastState = s;
+            if (s.current_file) {
+                await setTrack(s.current_file, 0, s.is_playing);
+                sendState({ current_file: s.current_file, position: 0, is_playing: s.is_playing });
+            } else {
+                currentPath   = null;
+                currentBuffer = null;
+                startOffset   = 0;
+            }
+        }
+    } catch (e) {
+        console.error(e);
+        if (btn) btn.disabled = false;
+    } finally {
+        if (wasCurrent) switching = false;
+    }
 }
 
 // 서버 상태로부터 현재 호스트 재생 위치 추정
@@ -326,8 +399,11 @@ async function refreshState() {
         } else if (!s.current_file && ROLE === "guest" && currentBuffer) {
             // 플레이리스트가 비었음
             stopCurrentSource();
-            isPlaying = false;
+            isPlaying       = false;
             lastCurrentFile = null;
+            currentPath     = null;
+            currentBuffer   = null;
+            startOffset     = 0;
         }
 
         // 다음 트랙 미리 디코드 (1곡 ahead)
