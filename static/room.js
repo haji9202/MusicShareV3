@@ -8,6 +8,7 @@ const automixBtn    = document.getElementById("automixBtn");
 const playlistEl    = document.getElementById("playlist");
 const loadingLabel  = document.getElementById("loadingLabel");
 const duetBtn       = document.getElementById("duetBtn");
+const duetRawBtn    = document.getElementById("duetRawBtn");
 const duetStatusEl  = document.getElementById("duetStatus");
 
 const currentTimeLabel = document.getElementById("currentTimeLabel");
@@ -280,6 +281,7 @@ async function refreshState() {
         // 듀엣 믹스 UI
         if (duetBtn && ROLE === "host") {
             duetBtn.disabled = !!s.is_loading;
+            if (duetRawBtn) duetRawBtn.disabled = !!s.is_loading;
             duetStatusEl.textContent = s.duet_status || "";
         }
 
@@ -517,37 +519,40 @@ if (automixBtn) {
 }
 
 // === 듀엣 믹스 버튼 (호스트만) ===
-if (duetBtn) {
-    duetBtn.onclick = function () {
-        if (ROLE !== "host") return;
-        const mainUrl = document.getElementById("duetMainUrl").value.trim();
-        const subUrl  = document.getElementById("duetSubUrl").value.trim();
-        if (!mainUrl || !subUrl) {
-            duetStatusEl.textContent = "메인/서브 URL을 모두 입력하세요";
-            return;
-        }
-        duetBtn.disabled = true;
-        duetStatusEl.textContent = "요청 중...";
-        fetch(`/api/duet/${ROOM_CODE}`, {
-            method: "POST",
-            headers: {"Content-Type": "application/json"},
-            credentials: "include",
-            body: JSON.stringify({
-                main_url: mainUrl,
-                sub_url: subUrl,
-                match_key: document.getElementById("duetKeyMatch").checked
-            })
-        })
-            .then(r => r.json())
-            .then(res => {
-                if (res.error) {
-                    duetStatusEl.textContent = res.error;
-                    duetBtn.disabled = false;
-                }
-            })
-            .catch(e => {
-                console.error(e);
-                duetBtn.disabled = false;
-            });
-    };
+// 키 맞춤: 낮은 곡을 높은 곡 키로 / 원키: 두 곡 원래 키 그대로 (가사 타이밍 정렬은 둘 다 동일)
+function setDuetButtonsDisabled(v) {
+    if (duetBtn)    duetBtn.disabled    = v;
+    if (duetRawBtn) duetRawBtn.disabled = v;
 }
+
+function requestDuet(matchKey) {
+    if (ROLE !== "host") return;
+    const mainUrl = document.getElementById("duetMainUrl").value.trim();
+    const subUrl  = document.getElementById("duetSubUrl").value.trim();
+    if (!mainUrl || !subUrl) {
+        duetStatusEl.textContent = "메인/서브 URL을 모두 입력하세요";
+        return;
+    }
+    setDuetButtonsDisabled(true);
+    duetStatusEl.textContent = "요청 중...";
+    fetch(`/api/duet/${ROOM_CODE}`, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        credentials: "include",
+        body: JSON.stringify({ main_url: mainUrl, sub_url: subUrl, match_key: matchKey })
+    })
+        .then(r => r.json())
+        .then(res => {
+            if (res.error) {
+                duetStatusEl.textContent = res.error;
+                setDuetButtonsDisabled(false);
+            }
+        })
+        .catch(e => {
+            console.error(e);
+            setDuetButtonsDisabled(false);
+        });
+}
+
+if (duetBtn)    duetBtn.onclick    = () => requestDuet(true);
+if (duetRawBtn) duetRawBtn.onclick = () => requestDuet(false);
