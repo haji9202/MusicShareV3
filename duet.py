@@ -127,10 +127,41 @@ def vocal_pitch_midi(vocals_mono, max_seconds=60.0):
 
 def align_path(chroma_main, chroma_sub_rolled):
     """DTW 경로를 (메인 시간, 서브 시간) 초 단위 배열로"""
-    _, wp = librosa.sequence.dtw(X=chroma_main, Y=chroma_sub_rolled, metric="cosine")
+    # 완전 무음 프레임은 chroma가 0벡터라 cosine 거리가 NaN이 된다 (예: 곡 끝 무음).
+    # 아주 작은 값을 더해 무음끼리는 같은 '무음' 벡터로 취급되게 한다.
+    eps = 1e-6
+    _, wp = librosa.sequence.dtw(X=chroma_main + eps, Y=chroma_sub_rolled + eps, metric="cosine")
     wp = wp[::-1]
     t = HOP / ANALYSIS_SR
     return wp[:, 0] * t, wp[:, 1] * t
+
+
+def choose_key_and_align(chroma_main, chroma_sub, n_candidates=4):
+    """
+    평균 chroma만으로 고른 키 차이는 장/단조가 섞이면 틀리기 쉽다.
+    상위 후보 몇 개로 실제 DTW 정렬을 해 보고, 가장 잘 맞는 키 차이를 고른다.
+      1순위: 직선 정렬이 되는 후보(같은 편곡) 중 경로 유사도가 가장 높은 것
+      2순위: 경로 유사도가 가장 높은 것
+    반환: (k, tm, ts, (a, b, resid, inlier))
+    """
+    _, scores = key_offset(chroma_main, chroma_sub)
+    cands = sorted(range(12), key=lambda i: -scores[i])[:n_candidates]
+    a_eps = chroma_main + 1e-6
+    best = None
+    for k in cands:
+        rolled = np.roll(chroma_sub, -k, axis=0)
+        tm, ts = align_path(chroma_main, rolled)
+        fit = fit_linear(tm, ts)
+        i = np.clip((tm * ANALYSIS_SR / HOP).astype(int), 0, chroma_main.shape[1] - 1)
+        j = np.clip((ts * ANALYSIS_SR / HOP).astype(int), 0, rolled.shape[1] - 1)
+        A, B = a_eps[:, i], rolled[:, j] + 1e-6
+        sim = float(((A * B).sum(0) / (np.linalg.norm(A, axis=0) * np.linalg.norm(B, axis=0))).mean())
+        linear_ok = fit[2] < 0.08 and fit[3] >= 0.5
+        rank = (linear_ok, sim)
+        if best is None or rank > best[0]:
+            best = (rank, k, tm, ts, fit)
+    _, k, tm, ts, fit = best
+    return k, tm, ts, fit
 
 
 def fit_linear(tm, ts):
@@ -276,8 +307,10 @@ def make_duet(main_path, sub_path, out_path, *, pan_amount=0.8, low_inst_db=-18.
 
     _log(progress, "키 분석 중")
     cm, cs = _chroma(am1), _chroma(as1)
-    key_m, key_s = detect_key(cm), detect_key(cs)
-    k, _ = key_offset(cm, cs)              # 서브 = 메인 + k 반음 (mod 12)
+    # 서브 = 메인 + k 반음 (mod 12). 정렬이 가장 잘 되는 키 차이를 고른다
+    k, tm, ts, (a, b, resid, inlier) = choose_key_and_align(cm, cs)
+    key_m = detect_key(cm)
+    key_s = {"name": f"{KEY_NAMES[(key_m['tonic'] + k) % 12]} {key_m['mode']}"}
     pm, ps = vocal_pitch_midi(vm1), vocal_pitch_midi(vs1)
     if pm is None or ps is None:
         raise RuntimeError("보컬 음높이를 찾지 못했습니다")
@@ -286,9 +319,6 @@ def make_duet(main_path, sub_path, out_path, *, pan_amount=0.8, low_inst_db=-18.
     shift = k if main_is_lower else (12 - k) % 12
 
     _log(progress, "시간 정렬 중")
-    cs_rolled = np.roll(cs, -k, axis=0)
-    tm, ts = align_path(cm, cs_rolled)
-    a, b, resid, inlier = fit_linear(tm, ts)
     length = ym.shape[1]
     # 반주 stem은 인트로/아웃트로의 무음 구간 때문에 DTW 경로 일부가 흔들리므로
     # 절반 이상이 직선 위에 정확히 있으면 같은 편곡(템포 일정)으로 본다
@@ -372,16 +402,15 @@ def make_lr_duet(main_path, sub_path, out_path, *, match_key=True, pan_amount=1.
     ym, _ = librosa.load(main_path, sr=SR, mono=True)
     ys, _ = librosa.load(sub_path, sr=SR, mono=True)
 
-    _log(progress, "키 분석 중")
+    _log(progress, "키 분석 / 시간 정렬 중")
     cm, cs = _chroma(ym), _chroma(ys)
-    key_m, key_s = detect_key(cm), detect_key(cs)
-    k, _ = key_offset(cm, cs)                 # 서브 = 메인 + k 반음 (mod 12)
+    # 서브 = 메인 + k 반음 (mod 12). 정렬이 가장 잘 되는 키 차이를 고른다
+    k, tm, ts, (a, b, resid, inlier) = choose_key_and_align(cm, cs)
+    key_m = detect_key(cm)
+    # 표시용 서브 키는 메인 키에서 k 만큼 옮긴 값으로 (따로 추정하면 장/단조가 엇갈려 헷갈림)
+    key_s = {"name": f"{KEY_NAMES[(key_m['tonic'] + k) % 12]} {key_m['mode']}"}
     main_is_lower = k <= 6
     shift = (k if main_is_lower else 12 - k) % 12
-
-    _log(progress, "시간 정렬 중")
-    tm, ts = align_path(cm, np.roll(cs, -k, axis=0))
-    a, b, resid, inlier = fit_linear(tm, ts)
     length = len(ym)
     if resid < 0.08 and inlier >= 0.5:
         mode = "linear"
