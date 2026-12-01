@@ -92,7 +92,7 @@ function updatePlaylistView(state) {
 
         const label = document.createElement("span");
         label.className   = "track-name";
-        label.textContent = name;
+        label.textContent = Studio.isStudioPath(name) ? `🎧 ${name}` : name;
         li.appendChild(label);
 
         if (current && current === path) {
@@ -191,6 +191,11 @@ async function loadBuffer(path) {
         return bufferCache.get(path);
     }
     ensureAudioContext();
+    if (Studio.isStudioPath(path)) {
+        const track = await Studio.load(path);   // { isDuet, duration, buffers, manifest }
+        bufferCache.set(path, track);
+        return track;
+    }
     const url  = `/stream/${ROOM_CODE}?file=${encodeURIComponent(path)}`;
     const resp = await fetch(url, { credentials: "include" });
     const arrayBuf = await resp.arrayBuffer();
@@ -201,6 +206,7 @@ async function loadBuffer(path) {
 
 // 현재 소스 정지
 function stopCurrentSource() {
+    Studio.stop();
     if (currentSource) {
         const src = currentSource;
         currentSource = null;   // onended 핸들러가 "이미 교체된 소스"로 인식하게 먼저 비움
@@ -215,9 +221,18 @@ function startSource(offset = 0) {
     if (!audioCtx || !currentBuffer) return;
     stopCurrentSource();
 
-    const src = audioCtx.createBufferSource();
-    src.buffer = currentBuffer;
-    src.connect(masterGain);
+    startOffset = Math.max(0, Math.min(offset, currentBuffer.duration));
+    startTime   = audioCtx.currentTime;
+
+    let src;
+    if (currentBuffer.isDuet) {
+        src = Studio.start(currentBuffer, startTime, startOffset);
+    } else {
+        src = audioCtx.createBufferSource();
+        src.buffer = currentBuffer;
+        src.connect(masterGain);
+        src.start(startTime, startOffset);
+    }
     src.onended = () => {
         // 수동 정지/교체된 소스의 ended 이벤트는 무시 (현재 소스만 자연 종료로 처리)
         if (src !== currentSource) return;
@@ -225,9 +240,6 @@ function startSource(offset = 0) {
         handleEnded();
     };
 
-    startOffset = Math.max(0, Math.min(offset, currentBuffer.duration));
-    startTime   = audioCtx.currentTime;
-    src.start(startTime, startOffset);
     currentSource = src;
     isPlaying     = true;
 }
@@ -351,6 +363,10 @@ async function refreshState() {
             loadingLabel.style.display = "none";
         }
 
+        // 듀엣 스튜디오 설정 (게스트도 같은 설정으로 믹스)
+        Studio.onState(s);
+        if (ROLE === "host") Studio.setBusy(!!s.is_loading);
+
         // 듀엣 믹스 UI
         if (duetBtn && ROLE === "host") {
             duetBtn.disabled = !!s.is_loading;
@@ -434,6 +450,13 @@ function uiLoop() {
     }
     currentTimeLabel.innerText = formatTime(t);
     durationLabel.innerText    = formatTime(dur);
+
+    // 스튜디오 듀엣: 현재 위치·설정에 맞춰 좌우/볼륨 갱신 (호스트·게스트 동일 계산)
+    if (currentBuffer && currentBuffer.isDuet && lastState && lastState.current_file) {
+        Studio.tick(currentBuffer, t, isPlaying);
+    } else {
+        Studio.hideMeter();
+    }
 
     // 1) 파일별 오토믹스 자동 전환 (mix_map 사용)
     if (ROLE === "host" && lastState && lastState.mix_map && currentPath) {

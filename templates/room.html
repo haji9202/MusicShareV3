@@ -46,9 +46,13 @@
                 {% if role == "host" %}
                     <button id="loadBtn" class="btn">LOAD</button>
                     <button id="automixBtn" class="btn btn-secondary">AUTOMIX OFF</button>
+                    <button id="extraBtn" class="btn btn-secondary" title="듀엣 스튜디오 등 부가 기능">추가 기능 ▾</button>
                 {% endif %}
                 </div>
             </div>
+
+            <!-- 스튜디오 듀엣 재생 중일 때 현재 믹스 상태 (호스트/게스트 공통) -->
+            <div id="studioMeter" class="studio-meter" style="display:none;"></div>
         </div>
 
         {% if role == "host" %}
@@ -59,20 +63,70 @@
             </div>
         </div>
 
-        <div class="form-row duet-block">
-            <div class="playlist-title">좌우음향 듀엣 (같은 노래 두 버전 → 메인 왼쪽 / 서브 오른쪽)</div>
-            <div class="row">
-                <label>메인 (왼쪽)</label>
-                <input id="duetMainUrl" type="text" placeholder="메인 YouTube URL">
+        <!-- 추가 기능 패널 (호스트): 메인 기능(동기화/오토믹스)과 분리 -->
+        <div id="extraPanel" class="extra-panel" style="display:none;">
+
+            <div class="extra-section">
+                <div class="playlist-title">듀엣 만들기 (메인 = 왼쪽 / 서브 = 오른쪽)</div>
+                <div class="row">
+                    <label>메인</label>
+                    <input id="duetMainUrl" type="text" placeholder="메인 YouTube URL">
+                </div>
+                <div class="row">
+                    <label>서브</label>
+                    <input id="duetSubUrl" type="text" placeholder="서브 YouTube URL">
+                </div>
+                <div class="row option-row">
+                    <label>노래</label>
+                    <select id="studioSame">
+                        <option value="1">같은 노래 (가사 타이밍 맞춤)</option>
+                        <option value="0">다른 노래 (박자만 맞춤)</option>
+                    </select>
+                    <select id="studioKey">
+                        <option value="formant">키 맞춤 · 목소리 톤 유지</option>
+                        <option value="normal">키 맞춤 · 일반</option>
+                        <option value="off">키 그대로</option>
+                    </select>
+                    <label class="check"><input id="studioHarmony" type="checkbox" checked> 화음 트랙</label>
+                </div>
+                <div class="duet-actions">
+                    <button id="studioBtn" class="btn" title="두 곡을 따로 받아 재생 중에 실시간으로 섞는 듀엣">스튜디오 듀엣 만들기</button>
+                    <button id="duetBtn" class="btn btn-secondary" title="좌우가 고정된 mp3 한 개 (키 맞춤)">파일로 (키 맞춤)</button>
+                    <button id="duetRawBtn" class="btn btn-secondary" title="좌우가 고정된 mp3 한 개 (원키)">파일로 (원키)</button>
+                </div>
+                <div id="duetStatus" class="duet-status"></div>
             </div>
-            <div class="row">
-                <label>서브 (오른쪽)</label>
-                <input id="duetSubUrl" type="text" placeholder="서브 YouTube URL">
-            </div>
-            <div class="duet-actions">
-                <button id="duetBtn" class="btn" title="키가 낮은 곡을 높은 곡 키로 맞춘 뒤 좌우로">DUET MIX (키 맞춤)</button>
-                <button id="duetRawBtn" class="btn btn-secondary" title="두 곡 모두 원래 키 그대로, 가사 타이밍만 맞춰 좌우로">DUET MIX (원키)</button>
-                <span id="duetStatus" class="duet-status"></span>
+
+            <div class="extra-section">
+                <div class="playlist-title">실시간 믹스 (스튜디오 듀엣 재생 중 · 게스트도 같이 바뀜)</div>
+                <div class="row option-row">
+                    <label>모드</label>
+                    <select id="studioMode">
+                        <option value="stereo">좌우 고정</option>
+                        <option value="sweep">좌우 자연스럽게 넘기기</option>
+                        <option value="alternate">소절마다 번갈아</option>
+                        <option value="follow">높은 목소리 자동 메인</option>
+                    </select>
+                    <button id="studioSwap" class="btn btn-secondary btn-small">좌우 바꾸기 ⇄</button>
+                </div>
+                <div class="row slider-row">
+                    <label>좌우 폭</label>
+                    <input id="studioPan" type="range" min="0" max="1" step="0.05">
+                    <label>넘기기 주기</label>
+                    <input id="studioSweep" type="range" min="4" max="60" step="1">
+                    <span id="studioSweepVal" class="slider-val"></span>
+                </div>
+                <div class="row slider-row">
+                    <label>쉬는 쪽</label>
+                    <input id="studioOther" type="range" min="0" max="1" step="0.05">
+                    <label>화음 볼륨</label>
+                    <input id="studioHarm" type="range" min="0" max="1" step="0.05">
+                </div>
+                <div class="row option-row">
+                    <label></label>
+                    <label class="check"><input id="studioLoud" type="checkbox"> 성량 맞춤 (작은 쪽을 큰 쪽 크기로)</label>
+                    <label class="check"><input id="studioChorus" type="checkbox"> 코러스 메꾸기</label>
+                </div>
             </div>
         </div>
         {% else %}
@@ -96,6 +150,7 @@
     const ROOM_CODE = "{{code}}";
     const ROLE = "{{role}}";
 </script>
+<script src="{{ url_for('static', filename='studio.js') }}"></script>
 <script src="{{ url_for('static', filename='room.js') }}"></script>
 
 </body>

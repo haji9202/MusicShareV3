@@ -279,3 +279,73 @@ input[type="range"]::-webkit-slider-thumb {
     font-size: 12px;
     color: #f97316;
 }
+
+/* === 추가 기능 패널 (듀엣 스튜디오) === */
+.extra-panel {
+    margin-top: 16px;
+    padding: 14px;
+    border: 1px solid #1f2937;
+    border-radius: 12px;
+    background: #050b1a;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+.extra-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.extra-section + .extra-section {
+    padding-top: 14px;
+    border-top: 1px solid #1f2937;
+}
+.extra-section .row label {
+    width: 70px;
+    flex-shrink: 0;
+}
+.option-row, .slider-row {
+    align-items: center;
+    flex-wrap: wrap;
+}
+.option-row select {
+    padding: 6px 8px;
+    border-radius: 8px;
+    background: #020617;
+    border: 1px solid #374151;
+    color: #e5e7eb;
+    font-size: 12px;
+}
+.extra-section label.check {
+    width: auto;
+    padding-top: 0;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    color: #cbd5e1;
+    cursor: pointer;
+}
+.slider-row input[type="range"] {
+    flex: 1;
+    min-width: 90px;
+}
+.slider-val {
+    font-size: 12px;
+    color: #9ca3af;
+    width: 34px;
+}
+.btn-small {
+    padding: 5px 10px;
+    font-size: 12px;
+}
+#studioSwap.active {
+    background: #1d4ed8;
+}
+.studio-meter {
+    margin-top: 10px;
+    font-size: 12px;
+    color: #93c5fd;
+    background: #0b1730;
+    border-radius: 8px;
+    padding: 6px 10px;
+}
