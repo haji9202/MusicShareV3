@@ -79,9 +79,16 @@ def _fit(y, n):
 ############################################################
 
 def align_same_song(ym, ys):
-    """같은 노래의 두 버전: 화성 DTW (duet.py 와 동일)"""
+    """같은 노래의 두 버전: 화성 DTW (duet.py 와 동일).
+    템포·구조가 달라 같은 노래로 보기 어려우면 박자 맞춤(align_different_song)으로 바꾼다."""
     cm, cs = duet._chroma(ym), duet._chroma(ys)
     k, tm, ts, (a, b, resid, inlier) = duet.choose_key_and_align(cm, cs)
+    same, consistency = duet.looks_like_same_song(tm, ts, resid)
+    if not same:
+        ys, k, cm, info = align_different_song(ym, ys)
+        info["auto_different_song"] = True
+        info["path_consistency"] = round(consistency, 2)
+        return ys, k, cm, info
     n = len(ym)
     if resid < 0.08 and inlier >= 0.5:
         mode = "linear"
@@ -113,6 +120,55 @@ def precise_tempo(y22):
     idx = np.concatenate([[0], np.cumsum(np.maximum(1, np.round(d / p0)))])
     slope = float(np.polyfit(idx, beats, 1)[0])
     return 60.0 / slope
+
+
+def _track_offsets(a22, b22, period, init_offset, beats_per_win=8, step_beats=4):
+    """
+    전체 템포를 맞춘 뒤 남는 어긋남(템포 추정 오차로 인한 누적, 곡 중간 미세한 템포 변화)을
+    8박 창마다 onset 상호상관으로 추적한다. 바로 이전 값에서 ±1/4박 안에서만 찾아
+    옆 박으로 튀지 않게 한다. 반환: (메인 시각 배열, 그 시각의 offset 배열)
+    out(t) = sub(t + offset(t))
+    """
+    hop = 128
+    fr = 22050 / hop
+    ea = librosa.onset.onset_strength(y=a22, sr=22050, hop_length=hop)
+    eb = librosa.onset.onset_strength(y=b22, sr=22050, hop_length=hop)
+    n = min(len(ea), len(eb))
+    win = int(beats_per_win * period * fr)
+    step = int(step_beats * period * fr)
+    search = int(period / 4 * fr)
+    cur = init_offset
+    times, offs = [], []
+    for st in range(0, n - win, step):
+        x = ea[st:st + win]
+        if x.std() < 1e-6:
+            continue
+        x = x - x.mean()
+        best, best_off, scores = -np.inf, cur, []
+        c0 = int(round(cur * fr))
+        for l in range(c0 - search, c0 + search + 1):
+            a0, a1 = st + l, st + l + win
+            if a0 < 0 or a1 > len(eb):
+                continue
+            z = eb[a0:a1]
+            if z.std() < 1e-6:
+                continue
+            c = float(np.dot(x, z - z.mean()) / (np.linalg.norm(x) * np.linalg.norm(z - z.mean()) + 1e-9))
+            scores.append(c)
+            if c > best:
+                best, best_off = c, l / fr
+        # 상관이 약하면(한쪽이 조용한 구간 등) 이전 값 유지
+        if scores and best > 0.15:
+            cur = best_off
+        times.append((st + win / 2) / fr)
+        offs.append(cur)
+    if not times:
+        return np.array([0.0, 1.0]), np.array([init_offset, init_offset])
+    from scipy.signal import medfilt
+    offs = np.array(offs)
+    if len(offs) >= 5:
+        offs = medfilt(offs, 5)
+    return np.array(times), offs
 
 
 def align_different_song(ym, ys):
@@ -157,10 +213,26 @@ def align_different_song(ym, ys):
         k -= bins
     # roll(fb, k) 가 fa 와 맞음 = 서브가 k 칸 만큼 일찍 나옴 → 그만큼 늦춘다
     offset = -k / bins * cmp_period
-    ys = duet._shift(ys, offset, len(ym))
+
+    # 구간별 미세 보정: 템포 추정 오차가 쌓이거나 곡 중간 템포가 조금 변해도 박이 맞도록
+    tt, oo = _track_offsets(a22, ys22, cmp_period, offset)
+    grid = np.arange(0, len(ym) / SR + 1.0, 0.5)
+    off_grid = np.interp(grid, tt, oo)
+    if np.ptp(off_grid) < 0.004:
+        ys = duet._shift(ys, float(off_grid[0]), len(ym))
+    else:
+        ys = duet.warp_piecewise(ys, grid, grid + off_grid, len(ym))
+    offset = float(np.median(oo))
     cm, cs = duet._chroma(ym), duet._chroma(ys)
-    k, _ = duet.key_offset(cm, cs)
-    return ys, k, cm, {"align_mode": "beat", "fold": fold, "tempo_main": round(tmain, 2),
+    # 다른 노래는 화성 진행이 달라 평균 chroma 비교가 5·7반음(4도·5도) 관계 키와 헷갈린다.
+    # 각 곡의 키를 따로 찾아 그 차이를 쓴다 (나란한 장조/단조는 같은 키로 봄).
+    km, ks = duet.detect_key(cm), duet.detect_key(cs)
+    rel = lambda key: key["tonic"] if key["mode"] == "major" else (key["tonic"] + 3) % 12
+    k = (rel(ks) - rel(km)) % 12
+    return ys, k, cm, {"align_mode": "beat", "fold": fold,
+                       "sub_key_detected": ks["name"],
+                       "offset_range_ms": round(float(np.ptp(oo)) * 1000),
+                       "tempo_main": round(tmain, 2),
                        "tempo_sub": round(tsub, 2), "tempo_ratio": round(ratio, 5),
                        "offset_sec": round(offset, 3)}
 

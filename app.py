@@ -359,13 +359,17 @@ def duet_worker(code, main_url, sub_url, match_key=True):
                                 progress=lambda m: set_duet_status(code, m))
         print("DUET:", info)
 
+        if info.get("auto_different_song"):
+            key_msg_prefix = "같은 노래가 아니라서 박자만 맞춤, "
+        else:
+            key_msg_prefix = ""
         if info["pitch_shift"]:
             who = "메인" if info["lower"] == "main" else "서브"
-            key_msg = f"{who} 곡 +{info['pitch_shift']}반음 키 맞춤"
+            key_msg = f"{key_msg_prefix}{who} 곡 +{info['pitch_shift']}반음 키 맞춤"
         elif not match_key:
-            key_msg = "키 맞춤 끔 (원키 그대로)"
+            key_msg = f"{key_msg_prefix}키 맞춤 끔 (원키 그대로)"
         else:
-            key_msg = "키 동일"
+            key_msg = f"{key_msg_prefix}키 동일"
 
         def fn(room):
             room["loading_count"] = max(0, room["loading_count"] - 1)
@@ -424,7 +428,12 @@ def studio_worker(code, main_url, sub_url, same_song, key_match, harmony):
             key_msg = f"{who} +{man['pitch_shift']}반음"
         else:
             key_msg = "키 그대로"
-        kind = "같은 노래" if same_song else "다른 노래(박자 맞춤)"
+        if not same_song:
+            kind = "다른 노래(박자 맞춤)"
+        elif man["align"].get("auto_different_song"):
+            kind = "같은 노래가 아니라서 박자만 맞춤"
+        else:
+            kind = "같은 노래"
 
         def fn(room):
             room["loading_count"] = max(0, room["loading_count"] - 1)

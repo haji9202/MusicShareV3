@@ -164,6 +164,31 @@ def choose_key_and_align(chroma_main, chroma_sub, n_candidates=4):
     return k, tm, ts, fit
 
 
+def path_consistency(tm, ts, win=10.0):
+    """DTW 경로를 10초 창으로 나눠 기울기를 구하고, 중앙값 ±10% 안에 드는 창의 비율.
+    같은 노래(구간이 더해지거나 빠진 편곡, 느린 커버 포함)는 0.8 이상,
+    서로 다른 노래는 0.15 이하로 나온다."""
+    slopes = []
+    for s in np.arange(tm.min(), tm.max() - win, win / 2):
+        sl = (np.interp(s + win, tm, ts) - np.interp(s, tm, ts)) / win
+        slopes.append(sl)
+    slopes = np.array(slopes)
+    if len(slopes) < 4:
+        return 1.0, 1.0
+    med = float(np.median(slopes))
+    if med <= 0.05:
+        return 0.0, med
+    return float(np.mean(np.abs(slopes / med - 1) < 0.1)), med
+
+
+def looks_like_same_song(tm, ts, resid):
+    """'같은 노래'로 정렬해도 되는지. 아니면 박자만 맞추는 방식으로 바꾼다."""
+    if resid < 0.5:
+        return True, 1.0
+    share, _ = path_consistency(tm, ts)
+    return share >= 0.5, share
+
+
 def fit_linear(tm, ts):
     """ts ≈ a*tm + b 를 이상치 제거하며 추정. (a, b, 잔차 중앙값)"""
     mask = np.ones(len(tm), bool)
@@ -233,8 +258,10 @@ def warp_piecewise(y, tm, ts, length, seg_sec=2.0, xfade=1024):
         piece = librosa.effects.time_stretch(y=src, rate=rate) if abs(rate - 1) > 0.01 else src
         piece = np.pad(piece, (0, max(0, tgt_len - len(piece))))[:tgt_len].astype(np.float32)
         if start > 0:
-            piece[:xfade] *= win_in
-            out[start:start + xfade] *= win_in[::-1]
+            # 곡 끝의 마지막 조각은 크로스페이드 길이보다 짧을 수 있다
+            xf = min(xfade, length - start)
+            piece[:xf] *= win_in[:xf]
+            out[start:start + xf] *= win_in[::-1][:xf]
         stop = min(start + tgt_len, length)
         out[start:stop] += piece[:stop - start]
     return out
@@ -406,13 +433,25 @@ def make_lr_duet(main_path, sub_path, out_path, *, match_key=True, pan_amount=1.
     cm, cs = _chroma(ym), _chroma(ys)
     # 서브 = 메인 + k 반음 (mod 12). 정렬이 가장 잘 되는 키 차이를 고른다
     k, tm, ts, (a, b, resid, inlier) = choose_key_and_align(cm, cs)
+    same, consistency = looks_like_same_song(tm, ts, resid)
+    auto_beat = None
+    if not same:
+        # 같은 노래가 아님 (템포·구조가 다름) → 가사 정렬 대신 박자만 맞춘다
+        _log(progress, "같은 노래가 아닌 것 같아 박자만 맞추는 중")
+        from duet_studio import align_different_song
+        ys, k, cm, auto_beat = align_different_song(ym, ys)
     key_m = detect_key(cm)
     # 표시용 서브 키는 메인 키에서 k 만큼 옮긴 값으로 (따로 추정하면 장/단조가 엇갈려 헷갈림)
     key_s = {"name": f"{KEY_NAMES[(key_m['tonic'] + k) % 12]} {key_m['mode']}"}
     main_is_lower = k <= 6
     shift = (k if main_is_lower else 12 - k) % 12
     length = len(ym)
-    if resid < 0.08 and inlier >= 0.5:
+    if auto_beat is not None:
+        mode = "beat(auto)"
+        a = auto_beat["tempo_ratio"]
+        offset = auto_beat["offset_sec"]
+        ys = _shift(ys, 0.0, length)
+    elif resid < 0.08 and inlier >= 0.5:
         mode = "linear"
         if abs(a - 1) > 0.003:
             ys = librosa.effects.time_stretch(y=ys, rate=a)
@@ -464,5 +503,7 @@ def make_lr_duet(main_path, sub_path, out_path, *, match_key=True, pan_amount=1.
         "tempo_ratio": round(a, 4),
         "offset_sec": None if offset is None else round(offset, 3),
         "align_residual_sec": round(resid, 3),
+        "path_consistency": round(consistency, 2),
+        "auto_different_song": auto_beat is not None,
         "duration_sec": round(n / SR, 1),
     }
