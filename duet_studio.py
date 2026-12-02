@@ -89,23 +89,13 @@ def align_same_song(ym, ys):
         info["auto_different_song"] = True
         info["path_consistency"] = round(consistency, 2)
         return ys, k, cm, info
-    n = len(ym)
-    if resid < 0.08 and inlier >= 0.5:
-        mode = "linear"
-        if abs(a - 1) > 0.003:
-            ys = librosa.effects.time_stretch(y=ys, rate=a)
-            offset = b / a
-        else:
-            offset = b
-        offset = duet.refine_offset(ym, ys, offset)
-        ys = duet._shift(ys, offset, n)
-    else:
-        mode = "piecewise"
-        offset = None
-        ys = duet.warp_piecewise(ys, tm, ts, n)
-    return ys, k, cm, {"align_mode": mode, "tempo_ratio": round(a, 4),
+    vm, vs = duet.vocals_for_alignment(ym), duet.vocals_for_alignment(ys)
+    ys, mode, a, offset, share = duet.align_same_song_map(ym, ys, tm, ts, k=k, vm=vm, vs=vs)
+    return ys, k, cm, {"align_mode": mode, "tempo_ratio": round(a, 5),
                        "offset_sec": None if offset is None else round(offset, 3),
-                       "align_residual_sec": round(resid, 3)}
+                       "align_residual_sec": round(resid, 3),
+                       "vocal_aligned": vm is not None,
+                       "on_line_share": round(share, 2)}
 
 
 def precise_tempo(y22):

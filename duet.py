@@ -181,6 +181,75 @@ def path_consistency(tm, ts, win=10.0):
     return float(np.mean(np.abs(slopes / med - 1) < 0.1)), med
 
 
+def smooth_time_map(tm, ts, win_sec=41.0, step=0.5):
+    """
+    DTW 경로는 편곡이 다른 구간(신스·악기 차이)에서 몇 초씩 엉뚱한 곳으로 튀었다 돌아온다
+    (예: 원곡 vs 편곡 커버에서 1:35 부근 +8.8초). 그대로 따라 늘이면 그 구간 싱크가 확 밀린다.
+    경로의 '어긋난 시간(ts - tm)'을 win_sec 이동 중앙값으로 다듬어 짧게 튄 것은 버리고,
+    구간이 실제로 더해지거나 빠진 곳(계속 유지되는 계단)만 남긴다.
+    반환: (메인 시각 grid, 그 시각의 어긋난 시간 offset)  →  sub_time = grid + offset
+    """
+    from scipy.ndimage import median_filter
+    order = np.argsort(tm)
+    tm, ts = tm[order], ts[order]
+    grid = np.arange(0.0, float(tm.max()) + step, step)
+    off = np.interp(grid, tm, ts - tm)
+    size = max(3, int(win_sec / step) | 1)
+    return grid, median_filter(off, size=size, mode="nearest")
+
+
+def vocals_for_alignment(y_mono):
+    """정렬용 보컬 (Demucs). torch/demucs 가 없으면 None → 반주+보컬 전체로 정렬"""
+    try:
+        import torch
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        v, _ = separate(np.stack([y_mono, y_mono]), dev)
+        return v.mean(0)
+    except Exception as e:   # ImportError 등
+        print("[duet] 보컬 분리 없이 정렬:", repr(e))
+        return None
+
+
+def align_same_song_map(ym, ys, tm, ts, k=0, vm=None, vs=None):
+    """
+    같은 노래 정렬.
+    - 보컬(vm, vs)이 있으면 보컬 멜로디 화성(chroma)으로 경로를 다시 구한다. 편곡 버전은 반주(신스·악기)가
+      달라 반주 기준 경로가 몇 초씩 튀고 템포도 잘못 잡히지만, 같은 가사를 부르는 보컬은 안정적이다.
+      (원곡 vs 편곡 커버: 반주 기준 최대 +2.7초 흔들림 / 보컬 기준 +0.74초로 일정)
+    - 다듬은 경로의 절반 이상이 직선(±0.3초) 위에 있으면 '일정한 어긋남 + 작은 템포 차'로 직선 정렬.
+      템포 차 0.2% 미만은 같은 템포로 보고, 마지막 어긋남은 보컬 onset 으로 미세 조정.
+    - 아니면(구간 추가/삭제) 이동 중앙값으로 다듬은 경로를 따라 구간별로 맞춘다.
+    반환: (정렬된 ys, mode, tempo_ratio, offset, 직선 위 비율)
+    """
+    n = len(ym)
+    if vm is not None and vs is not None:
+        cvm, cvs = _chroma(vm), _chroma(vs)
+        tm, ts = align_path(cvm, np.roll(cvs, -k, axis=0))
+    a, b, resid, inlier = fit_linear(tm, ts)
+    # 경로를 21초 이동 중앙값으로 다듬은 뒤 직선(±0.3초) 위에 있는 비율.
+    # 같은 흐름(편곡 차이만): 0.8 이상 / 구간이 더해지거나 빠진 경우: 0.1 이하
+    g, o = smooth_time_map(tm, ts, win_sec=21.0)
+    share = float(np.mean(np.abs(o - (a * g + b - g)) <= 0.3))
+    if share >= 0.5:
+        if abs(a - 1) < 0.002:
+            a = 1.0
+        ref_m = vm if vm is not None else ym
+        ref_s = vs if vs is not None else ys
+        if a != 1.0:
+            from pedalboard import time_stretch as _ts
+            stretch = lambda y: np.asarray(_ts(y.astype(np.float32), SR, stretch_factor=a,
+                                               high_quality=False)).reshape(-1)
+            ys, ref_s = stretch(ys), stretch(ref_s)
+            offset = b / a
+        else:
+            offset = b
+        offset = refine_offset(ref_m, ref_s, offset)
+        return _shift(ys, offset, n), "linear", a, offset, share
+    grid, off = smooth_time_map(tm, ts)
+    ys = warp_piecewise(ys, grid, grid + off, n)
+    return ys, "piecewise", 1.0, None, share
+
+
 def looks_like_same_song(tm, ts, resid):
     """'같은 노래'로 정렬해도 되는지. 아니면 박자만 맞추는 방식으로 바꾼다."""
     if resid < 0.5:
@@ -451,19 +520,10 @@ def make_lr_duet(main_path, sub_path, out_path, *, match_key=True, pan_amount=1.
         a = auto_beat["tempo_ratio"]
         offset = auto_beat["offset_sec"]
         ys = _shift(ys, 0.0, length)
-    elif resid < 0.08 and inlier >= 0.5:
-        mode = "linear"
-        if abs(a - 1) > 0.003:
-            ys = librosa.effects.time_stretch(y=ys, rate=a)
-            offset = b / a
-        else:
-            offset = b
-        offset = refine_offset(ym, ys, offset)
-        ys = _shift(ys, offset, length)
     else:
-        mode = "piecewise"
-        offset = None
-        ys = warp_piecewise(ys, tm, ts, length)
+        _log(progress, "보컬 기준으로 가사 맞추는 중")
+        vm_, vs_ = vocals_for_alignment(ym), vocals_for_alignment(ys)
+        ys, mode, a, offset, _ = align_same_song_map(ym, ys, tm, ts, k=k, vm=vm_, vs=vs_)
 
     if match_key and shift:
         _log(progress, f"{'메인' if main_is_lower else '서브'} 곡 +{shift}반음 키 맞춤")
