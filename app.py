@@ -35,7 +35,8 @@ def run_async(func, *args, **kwargs):
     t.start()
 
 
-def download_audio(url: str, room_code: str, name: str) -> str:
+def download_audio(url: str, room_code: str, name: str) -> dict:
+    """Download audio and return dict with path, title, thumbnail, duration."""
     room_dir = os.path.join(DATA_DIR, room_code)
     os.makedirs(room_dir, exist_ok=True)
 
@@ -53,9 +54,20 @@ def download_audio(url: str, room_code: str, name: str) -> str:
     }
 
     with YoutubeDL(ydl_opts) as ydl:
-        ydl.extract_info(url, download=True)
+        info = ydl.extract_info(url, download=True)
 
-    return os.path.join(room_dir, f"{name}.mp3")
+    title = info.get("title", name)
+    thumbnail = info.get("thumbnail", "")
+    artist = info.get("uploader", "") or info.get("artist", "")
+    duration = info.get("duration", 0)
+
+    return {
+        "path": os.path.join(room_dir, f"{name}.mp3"),
+        "title": title,
+        "thumbnail": thumbnail,
+        "artist": artist,
+        "duration": duration,
+    }
 
 
 def create_room():
@@ -71,6 +83,7 @@ def create_room():
             "playlist": [],
             "is_loading": False,
             "automix_enabled": False,
+            "track_meta": {},  # path -> {title, thumbnail, artist, duration}
         }
     return code
 
@@ -229,11 +242,17 @@ def automix_replace_next(code, fileA, fileB):
         "next": newB_path
     }
 
+    # --- track_meta 이전: B -> B' ---
+    track_meta = dict(room.get("track_meta", {}))
+    if fileB in track_meta:
+        track_meta[newB_path] = track_meta[fileB]
+
     update_room(
         code,
         playlist=pl,
         is_loading=False,
-        mix_map=mix_map
+        mix_map=mix_map,
+        track_meta=track_meta
     )
 
 
@@ -243,7 +262,8 @@ def automix_replace_next(code, fileA, fileB):
 
 def load_worker(code, url):
     try:
-        file_path = download_audio(url, code, f"track_{int(time.time())}")
+        result = download_audio(url, code, f"track_{int(time.time())}")
+        file_path = result["path"]
     except Exception as e:
         print("DOWNLOAD ERROR:", e)
         update_room(code, is_loading=False)
@@ -256,9 +276,19 @@ def load_worker(code, url):
     playlist = list(room["playlist"])
     playlist.append(file_path)
 
+    # Store track metadata
+    track_meta = dict(room.get("track_meta", {}))
+    track_meta[file_path] = {
+        "title": result.get("title", ""),
+        "thumbnail": result.get("thumbnail", ""),
+        "artist": result.get("artist", ""),
+        "duration": result.get("duration", 0),
+    }
+
     kwargs = {
         "playlist": playlist,
-        "is_loading": False
+        "is_loading": False,
+        "track_meta": track_meta,
     }
 
     # 첫 트랙
@@ -414,6 +444,30 @@ def stream_audio(code):
         return "no file", 404
 
     return send_file(room["current_file"], mimetype="audio/mpeg")
+
+
+# ============================
+# 썸네일 프록시 (CORS 우회)
+# ============================
+
+@app.route("/api/thumb_proxy")
+def thumb_proxy():
+    """Proxy thumbnail images to avoid CORS issues for canvas color extraction."""
+    import urllib.request
+    thumb_url = request.args.get("url", "")
+    if not thumb_url:
+        return "no url", 400
+    try:
+        req = urllib.request.Request(thumb_url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = resp.read()
+            content_type = resp.headers.get("Content-Type", "image/jpeg")
+        from flask import Response
+        return Response(data, content_type=content_type, headers={
+            "Cache-Control": "public, max-age=86400"
+        })
+    except Exception:
+        return "proxy error", 502
 
 
 

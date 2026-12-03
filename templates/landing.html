@@ -1,23 +1,119 @@
 <!DOCTYPE html>
-<html>
+<html lang="ko">
 <head>
     <meta charset="utf-8">
-    <title>Landing</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>hajiMusicShareV3</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap');
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+            background: #121212;
+            color: #ffffff;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+        }
+        body::before {
+            content: '';
+            position: fixed;
+            top: -40%; left: -20%;
+            width: 80%; height: 80%;
+            background: radial-gradient(ellipse, rgba(30,215,96,0.06) 0%, transparent 70%);
+            pointer-events: none;
+        }
+        .container {
+            text-align: center;
+            padding: 40px 24px;
+            max-width: 420px;
+            width: 100%;
+            animation: fadeUp 0.6s ease-out;
+        }
+        @keyframes fadeUp {
+            from { opacity: 0; transform: translateY(20px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .logo {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            margin-bottom: 8px;
+        }
+        .logo-icon {
+            width: 64px; height: 64px;
+            border-radius: 50%;
+            overflow: hidden;
+            flex-shrink: 0;
+        }
+        .logo-icon img { width: 100%; height: 100%; object-fit: cover; }
+        .logo-text { font-size: 24px; font-weight: 700; letter-spacing: -0.5px; }
+        .subtitle { color: #b3b3b3; font-size: 14px; margin-bottom: 48px; }
+        .section-label {
+            font-size: 11px; font-weight: 700;
+            letter-spacing: 2px; text-transform: uppercase;
+            color: #b3b3b3; margin-bottom: 16px;
+        }
+        .btn-host {
+            display: block; width: 100%;
+            padding: 16px; border: none; border-radius: 9999px;
+            background: #1ed760; color: #000;
+            font-family: inherit; font-size: 15px; font-weight: 700;
+            letter-spacing: 1.4px; text-transform: uppercase;
+            cursor: pointer; text-decoration: none;
+            transition: all 0.15s ease;
+        }
+        .btn-host:hover { background: #1fdf64; transform: scale(1.02); }
+        .btn-host:active { transform: scale(0.98); }
+        .divider {
+            display: flex; align-items: center; gap: 16px;
+            margin: 32px 0; color: #4d4d4d; font-size: 12px;
+        }
+        .divider::before, .divider::after {
+            content: ''; flex: 1; height: 1px; background: #282828;
+        }
+        .join-form { display: flex; gap: 10px; }
+        .join-input {
+            flex: 1; padding: 14px 20px; border-radius: 500px;
+            background: #1f1f1f; border: none;
+            box-shadow: rgb(18,18,18) 0px 1px 0px, rgb(124,124,124) 0px 0px 0px 1px inset;
+            color: #fff; font-family: inherit; font-size: 14px;
+            letter-spacing: 3px; text-align: center; text-transform: uppercase;
+            outline: none; transition: box-shadow 0.2s;
+        }
+        .join-input::placeholder { color: #6b6b6b; letter-spacing: 1px; text-transform: none; }
+        .join-input:focus { box-shadow: rgb(18,18,18) 0px 1px 0px, #1ed760 0px 0px 0px 1px inset; }
+        .btn-join {
+            padding: 14px 28px; border-radius: 9999px;
+            background: transparent; border: 1px solid #7c7c7c;
+            color: #fff; font-family: inherit; font-size: 14px; font-weight: 700;
+            letter-spacing: 1.4px; text-transform: uppercase;
+            cursor: pointer; transition: all 0.15s ease;
+        }
+        .btn-join:hover { border-color: #fff; transform: scale(1.02); }
+    </style>
 </head>
-<body style="background:#222; color:white; padding:20px;">
-
-<h2>HAJI ROOM</h2>
-
-<h3>호스트</h3>
-<a href="/host" style="color:cyan;">새 방 만들기</a>
-
-<hr>
-
-<h3>게스트</h3>
-<form action="/join" method="post">
-    <input name="code" placeholder="방 코드" style="padding:5px;">
-    <button type="submit">JOIN</button>
-</form>
-
+<body>
+<div class="container">
+    <div class="logo">
+        <div class="logo-icon">
+            <img src="{{ url_for('static', filename='logo.png') }}" alt="logo">
+        </div>
+        <span class="logo-text">hajiMusicShareV3</span>
+    </div>
+    <p class="subtitle">실시간 음악 동기화 플레이어</p>
+    <div class="section-label">새로운 세션</div>
+    <a href="/host" class="btn-host">방 만들기</a>
+    <div class="divider">또는</div>
+    <div class="section-label">기존 세션 참가</div>
+    <form action="/join" method="post" class="join-form">
+        <input name="code" class="join-input" placeholder="방 코드 입력" maxlength="6" autocomplete="off">
+        <button type="submit" class="btn-join">참가</button>
+    </form>
+</div>
 </body>
 </html>
