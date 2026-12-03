@@ -1,0 +1,55 @@
+<section id="extraPanel" class="duet-panel" aria-labelledby="extraBtn" hidden>
+    <fieldset>
+        <legend>듀엣 만들기</legend>
+        <div class="studio-fields">
+            <label>메인 · 왼쪽<input id="duetMainUrl" type="url" placeholder="메인 YouTube URL"></label>
+            <label>서브 · 오른쪽<input id="duetSubUrl" type="url" placeholder="서브 YouTube URL"></label>
+        </div>
+        <div class="studio-fields">
+            <label>스튜디오 정렬
+                <select id="studioSame">
+                    <option value="1">같은 노래 · 가사 맞춤</option>
+                    <option value="0">다른 노래 · 박자 맞춤</option>
+                </select>
+            </label>
+            <label>스튜디오 키
+                <select id="studioKey">
+                    <option value="formant">키 맞춤 · 목소리 톤 유지</option>
+                    <option value="normal">키 맞춤 · 일반</option>
+                    <option value="off">원키 유지</option>
+                </select>
+            </label>
+        </div>
+        <label class="studio-check"><input id="studioHarmony" type="checkbox" checked> 화음 트랙 만들기</label>
+        <div class="duet-actions">
+            <button id="studioBtn" class="btn-load">스튜디오 듀엣 만들기</button>
+            <button id="duetBtn" class="btn-pill btn-pill-off">MP3 · 키 맞춤</button>
+            <button id="duetRawBtn" class="btn-pill btn-pill-off">MP3 · 원키</button>
+        </div>
+        <p id="duetStatus" class="duet-status" role="status"></p>
+    </fieldset>
+    <fieldset>
+        <legend>실시간 믹스</legend>
+        <div class="studio-fields">
+            <label>재생 모드
+                <select id="studioMode">
+                    <option value="stereo">좌우 고정</option>
+                    <option value="sweep">좌우 넘기기</option>
+                    <option value="alternate">소절마다 번갈아</option>
+                    <option value="follow">높은 목소리 메인</option>
+                </select>
+            </label>
+            <button id="studioSwap" class="btn-pill btn-pill-off studio-swap" aria-pressed="false">좌우 바꾸기 ⇄</button>
+        </div>
+        <div class="studio-fields studio-sliders">
+            <label>좌우 폭<input id="studioPan" type="range" min="0" max="1" step="0.05" value="1"></label>
+            <label><span>넘기기 주기 · <output id="studioSweepVal" for="studioSweep">16초</output></span><input id="studioSweep" type="range" min="4" max="60" value="16"></label>
+            <label>쉬는 쪽 음량<input id="studioOther" type="range" min="0" max="1" step="0.05" value="0.15"></label>
+            <label>화음 음량<input id="studioHarm" type="range" min="0" max="1" step="0.05" value="0.35"></label>
+        </div>
+        <div class="duet-actions">
+            <label class="studio-check"><input id="studioLoud" type="checkbox"> 성량 맞춤</label>
+            <label class="studio-check"><input id="studioChorus" type="checkbox"> 코러스 메꾸기</label>
+        </div>
+    </fieldset>
+</section>

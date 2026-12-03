@@ -281,26 +281,30 @@ def automix_make_next_track(
         L = min(L, len(yB) - s2)
     L = max(1, L)
 
-    # 3) A tail
-    segA = yA[s1:s1 + L]
-
-    # 4) B head
+    # 3) B head
     segB = yB[s2:s2 + L]
     if len(segB) < L:
         segB = np.pad(segB, (0, L - len(segB)))
 
-    # 5) A BPM → B BPM으로 stretch
+    # 4) A BPM → B BPM으로 stretch
     raw_rate = tempoB / max(tempoA, 1e-6)
     rate = limit_rate(raw_rate, tempoA, tempoB)
 
+    # 5) A tail: stretch 후 길이가 L이 되도록 원본은 L*rate 만큼 가져온다
+    src_len = max(1, min(int(L * rate), len(yA) - s1))
+    segA = yA[s1:s1 + src_len]
+
     try:
-        segA_stretch = librosa.effects.time_stretch(segA, rate)
-        if len(segA_stretch) > L:
-            segA_adj = segA_stretch[:L]
-        else:
-            segA_adj = np.pad(segA_stretch, (0, L - len(segA_stretch)))
-    except Exception:
-        segA_adj = np.pad(segA, (0, max(0, L - len(segA))))[:L]
+        # librosa >= 0.10 은 키워드 인자만 허용
+        segA_stretch = librosa.effects.time_stretch(y=segA, rate=rate)
+    except Exception as e:
+        print("time_stretch 실패, 원본 사용:", e)
+        segA_stretch = segA
+
+    if len(segA_stretch) > L:
+        segA_adj = segA_stretch[:L]
+    else:
+        segA_adj = np.pad(segA_stretch, (0, L - len(segA_stretch)))
 
     # 6) crossfade
     fade_in, fade_out = build_fade_curves(L, mode="equal_power", shape=1.2)
@@ -330,6 +334,7 @@ def automix_make_next_track(
 
     return {
         "newB": newB_path,
+        "duration": len(newB) / sr,
         "t1": float(t1),
         "overlap": float(overlap),
         "mix_offset": 0.0  # ★ B′ 파일은 항상 처음부터 재생해야 함

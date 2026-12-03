@@ -95,6 +95,8 @@
             cursor: pointer; transition: all 0.15s ease;
         }
         .btn-join:hover { border-color: #fff; transform: scale(1.02); }
+        .join-input { min-width: 0; }
+        .join-error { margin-top: 12px; font-size: 14px; color: #f3727f; }
     </style>
 </head>
 <body>
@@ -111,9 +113,10 @@
     <div class="divider">또는</div>
     <div class="section-label">기존 세션 참가</div>
     <form action="/join" method="post" class="join-form">
-        <input name="code" class="join-input" placeholder="방 코드 입력" maxlength="6" autocomplete="off">
+        <input name="code" class="join-input" aria-label="방 코드" placeholder="방 코드 입력" value="{{ entered_code|default('') }}" maxlength="6" required autocomplete="off">
         <button type="submit" class="btn-join">참가</button>
     </form>
+    {% if join_error %}<p class="join-error" role="alert">{{ join_error }}</p>{% endif %}
 </div>
 </body>
 </html>

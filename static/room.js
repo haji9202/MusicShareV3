@@ -26,10 +26,14 @@ const durationLabel    = document.getElementById("durationLabel");
 const bgGradient       = document.getElementById("bgGradient");
 const bgGradientNext   = document.getElementById("bgGradientNext");
 
-let lastServerPos   = 0;
 let lastState       = null;
-let lastVersion     = null;
-let lastCurrentFile = null;
+let readVersion     = 0;
+let changingPlayback = false;
+let seeking = false;
+let lastPositionTime = null;
+const DRIFT_TOLERANCE = 0.8;
+const loadError = document.getElementById("loadError");
+const duetStatus = document.getElementById("duetStatus");
 
 // === AudioContext-based playback ===
 let audioCtx    = null;
@@ -43,13 +47,14 @@ let currentSource = null;
 let isPlaying     = false;
 let startTime     = 0;
 let startOffset   = 0;
-let ignoreEnded   = false;
 
 let volumeValue = 1.0;
 let muted       = false;
 
 // === Dynamic gradient colors ===
-let currentGradientColors = null;
+let currentArtwork = null;
+let lastPlaylistKey = null;
+const placeholder = albumArtEl.firstElementChild.cloneNode(true);
 
 // === ROLE-based UI ===
 if (ROLE === "guest") {
@@ -60,23 +65,21 @@ if (ROLE === "guest") {
 }
 
 // === AudioContext init ===
-function ensureAudioContext() {
+async function enableAudio() {
     if (!audioCtx) {
         const AC = window.AudioContext || window.webkitAudioContext;
         audioCtx = new AC();
         masterGain = audioCtx.createGain();
-        masterGain.gain.value = volumeValue;
+        masterGain.gain.value = muted ? 0 : volumeValue;
         masterGain.connect(audioCtx.destination);
-    } else if (audioCtx.state === "suspended") {
-        audioCtx.resume();
     }
+    if (audioCtx.state === "suspended") await audioCtx.resume();
+    clickHint.style.display = "none";
+    await refreshState();
 }
 
 // Dismiss click hint and init audio
-document.body.addEventListener("click", () => {
-    ensureAudioContext();
-    if (clickHint) clickHint.style.display = "none";
-}, { once: true });
+clickHint.addEventListener("click", () => enableAudio().catch(showError));
 
 function formatTime(t) {
     if (!t || isNaN(t)) t = 0;
@@ -146,16 +149,16 @@ function extractColorsFromImage(imgSrc) {
 }
 
 async function updateGradientBackground(thumbnailUrl) {
+    if (currentArtwork === thumbnailUrl) return;
+    currentArtwork = thumbnailUrl;
     if (!thumbnailUrl) {
         bgGradient.classList.remove("active");
         bgGradientNext.classList.remove("active");
         return;
     }
 
-    // Use proxy to avoid CORS canvas tainting
-    const proxyUrl = `/api/thumb_proxy?url=${encodeURIComponent(thumbnailUrl)}`;
-    const result = await extractColorsFromImage(proxyUrl);
-    if (!result) return;
+    const result = await extractColorsFromImage(thumbnailUrl);
+    if (!result || currentArtwork !== thumbnailUrl) return;
 
     const { colors, dominant } = result;
 
@@ -182,6 +185,7 @@ async function updateGradientBackground(thumbnailUrl) {
     bgGradientNext.classList.add("active");
 
     setTimeout(() => {
+        if (currentArtwork !== thumbnailUrl) return;
         bgGradient.style.background = gradient;
         bgGradient.classList.add("active");
         bgGradientNext.classList.remove("active");
@@ -191,6 +195,9 @@ async function updateGradientBackground(thumbnailUrl) {
 // === Playlist View ===
 function updatePlaylistView(state) {
     if (!playlistEl || !state.playlist) return;
+    const key = JSON.stringify([state.playlist, state.current_file, state.track_meta]);
+    if (key === lastPlaylistKey) return;
+    lastPlaylistKey = key;
     playlistEl.innerHTML = "";
 
     const list    = state.playlist;
@@ -198,7 +205,10 @@ function updatePlaylistView(state) {
     const meta    = state.track_meta || {};
 
     if (list.length === 0) {
-        playlistEl.innerHTML = '<div class="playlist-empty">트랙이 없습니다. YouTube URL을 추가해보세요.</div>';
+        const empty = document.createElement("li");
+        empty.className = "playlist-empty";
+        empty.textContent = ROLE === "host" ? "트랙이 없습니다. YouTube URL을 추가해보세요." : "호스트가 곡을 추가하면 이곳에 표시됩니다.";
+        playlistEl.appendChild(empty);
     }
 
     if (trackCountEl) {
@@ -223,39 +233,40 @@ function updatePlaylistView(state) {
                 <div class="pl-bar"></div>
             </div>
             <div class="pl-thumb">
-                ${thumb ? `<img src="${thumb}" alt="" loading="lazy">` : ""}
+                ${thumb ? `<img src="${escAttr(thumb)}" alt="" loading="lazy">` : ""}
             </div>
             <div class="pl-info">
                 <div class="pl-title">${escHtml(title)}</div>
                 <div class="pl-artist">${escHtml(artist)}</div>
             </div>
             <span class="pl-duration">${duration ? formatTime(duration) : ""}</span>
-            ${ROLE === "host" ? `<button class="pl-remove" data-path="${escAttr(path)}" title="제거">
+            ${ROLE === "host" ? `<button class="pl-remove" title="곡 삭제">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
             </button>` : ""}
         `;
 
         // Click to play (host only)
         if (ROLE === "host") {
+            li.tabIndex = 0;
+            const select = () => playbackCommand("set_state", {current_file: path, position: 0, is_playing: true});
             li.addEventListener("click", (e) => {
                 if (e.target.closest(".pl-remove")) return;
-                setTrack(path, 0, true, true);
-                sendState({ current_file: path, position: 0, is_playing: true });
+                select();
+            });
+            li.addEventListener("keydown", e => {
+                if (e.target === li && (e.key === "Enter" || e.key === " ")) {
+                    e.preventDefault();
+                    select();
+                }
+            });
+            li.querySelector(".pl-remove").addEventListener("click", (e) => {
+                e.stopPropagation();
+                playbackCommand("remove_from_playlist", {path, delete_file: true});
             });
         }
 
         playlistEl.appendChild(li);
     });
-
-    // Remove button handlers
-    if (ROLE === "host") {
-        playlistEl.querySelectorAll(".pl-remove").forEach(btn => {
-            btn.addEventListener("click", (e) => {
-                e.stopPropagation();
-                removeFinishedTrack(btn.dataset.path);
-            });
-        });
-    }
 
     // Update now-playing hero
     updateNowPlaying(state);
@@ -267,445 +278,298 @@ function escHtml(s) {
     return d.innerHTML;
 }
 function escAttr(s) {
-    return s.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    return escHtml(s).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
 function updateNowPlaying(state) {
-    const current = state.current_file;
-    const meta    = state.track_meta || {};
-
-    if (!current) {
-        trackTitleEl.textContent = "대기 중...";
-        trackArtistEl.textContent = "트랙을 로드해주세요";
-        albumArtEl.innerHTML = `<svg class="album-art-placeholder" viewBox="0 0 80 80" fill="none">
-            <rect width="80" height="80" rx="8" fill="#282828"/>
-            <path d="M40 20v24l16 8" stroke="#4d4d4d" stroke-width="2" stroke-linecap="round" fill="none"/>
-            <circle cx="40" cy="44" r="8" stroke="#4d4d4d" stroke-width="2" fill="none"/>
-        </svg>`;
-        return;
-    }
-
-    const m = meta[current] || {};
-    const title = m.title || current.split(/[\\/]/).pop().replace(/\.mp3$/i, "");
-    const artist = m.artist || "";
-    const thumb = m.thumbnail || "";
-
-    trackTitleEl.textContent = title;
-    trackArtistEl.textContent = artist;
-
+    const path = state.current_file;
+    const meta = (state.track_meta || {})[path] || {};
+    trackTitleEl.textContent = meta.title || path || "대기 중...";
+    trackArtistEl.textContent = meta.artist || (path ? "" : "트랙을 로드해주세요");
+    const thumb = meta.thumbnail || "";
+    if (thumb === currentArtwork) return;
     if (thumb) {
-        albumArtEl.innerHTML = `<img src="${thumb}" alt="${escHtml(title)}">`;
-        updateGradientBackground(thumb);
-    }
-}
-
-// === Play icon state ===
-function updatePlayIcon() {
-    if (!iconPlay || !iconPause) return;
-    if (isPlaying) {
-        iconPlay.style.display = "none";
-        iconPause.style.display = "";
+        const img = new Image();
+        img.alt = meta.title || "";
+        img.src = thumb;
+        albumArtEl.replaceChildren(img);
     } else {
-        iconPlay.style.display = "";
-        iconPause.style.display = "none";
+        albumArtEl.replaceChildren(placeholder.cloneNode(true));
     }
+    updateGradientBackground(thumb);
 }
 
-// === Local current time ===
+function showError(error) {
+    loadError.textContent = error.message || "요청을 완료할 수 없습니다.";
+}
+
+async function postRoom(action, data = {}) {
+    const response = await fetch("/api/" + action + "/" + ROOM_CODE, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(data),
+    });
+    const result = await response.json();
+    if (!response.ok || result.error) throw new Error(result.error || "요청에 실패했습니다.");
+    return result;
+}
+
 function getLocalCurrentTime() {
-    if (!audioCtx || !currentBuffer) return 0;
-    if (!isPlaying) return startOffset;
-    const elapsed = audioCtx.currentTime - startTime;
-    let t = startOffset + elapsed;
-    if (t < 0) t = 0;
-    if (t > currentBuffer.duration) t = currentBuffer.duration;
-    return t;
+    if (!currentBuffer) return 0;
+    const elapsed = isPlaying ? audioCtx.currentTime - startTime : 0;
+    return Math.min(currentBuffer.duration, Math.max(0, startOffset + elapsed));
 }
 
-// === AudioBuffer loading ===
-async function loadBuffer(path) {
-    if (!path) return null;
-    if (bufferCache.has(path)) return bufferCache.get(path);
-    ensureAudioContext();
-    const url  = `/stream/${ROOM_CODE}?file=${encodeURIComponent(path)}`;
-    const resp = await fetch(url, { credentials: "include" });
-    const arrayBuf = await resp.arrayBuffer();
-    const buf      = await audioCtx.decodeAudioData(arrayBuf);
-    bufferCache.set(path, buf);
-    return buf;
+async function decodeTrack(path) {
+    if (Studio.isStudioPath(path)) return Studio.load(path);
+    const response = await fetch("/stream/" + ROOM_CODE + "?file=" + encodeURIComponent(path));
+    if (!response.ok) throw new Error("오디오 파일을 가져올 수 없습니다.");
+    return audioCtx.decodeAudioData(await response.arrayBuffer());
+}
+
+function loadBuffer(path) {
+    if (!bufferCache.has(path)) {
+        const pending = decodeTrack(path).catch(error => {
+            if (bufferCache.get(path) === pending) bufferCache.delete(path);
+            throw error;
+        });
+        bufferCache.set(path, pending);
+    }
+    return bufferCache.get(path);
 }
 
 function stopCurrentSource() {
     if (currentSource) {
-        ignoreEnded = true;
-        try { currentSource.stop(); } catch (e) {}
+        currentSource.onended = null;
+        if (currentBuffer.isDuet) Studio.stop();
+        else currentSource.stop();
         currentSource = null;
     }
+    isPlaying = false;
 }
 
-function startSource(offset = 0) {
-    if (!audioCtx || !currentBuffer) return;
+function startSource(offset) {
     stopCurrentSource();
-
-    const src = audioCtx.createBufferSource();
-    src.buffer = currentBuffer;
-    src.connect(masterGain);
-    src.onended = () => {
-        if (ignoreEnded) { ignoreEnded = false; return; }
-        handleEnded();
-    };
-
-    startOffset = Math.max(0, Math.min(offset, currentBuffer.duration));
-    startTime   = audioCtx.currentTime;
-    src.start(startTime, startOffset);
-    currentSource = src;
-    isPlaying     = true;
-    updatePlayIcon();
-}
-
-async function setTrack(path, position = 0, autoPlay = true, force = false) {
-    if (!path) return;
-    ensureAudioContext();
-    stopCurrentSource();
-
-    let buf = null;
-    try { buf = await loadBuffer(path); } catch (e) { console.error("loadBuffer error:", e); return; }
-
-    currentPath   = path;
-    currentBuffer = buf;
-
-    const clampedPos = Math.max(0, Math.min(position, currentBuffer.duration));
-
-    if (autoPlay) {
-        startSource(clampedPos);
+    startOffset = offset;
+    startTime = audioCtx.currentTime;
+    if (currentBuffer.isDuet) {
+        currentSource = Studio.start(currentBuffer, startTime, offset);
     } else {
-        startOffset = clampedPos;
-        isPlaying   = false;
-        updatePlayIcon();
+        currentSource = audioCtx.createBufferSource();
+        currentSource.buffer = currentBuffer;
+        currentSource.connect(masterGain);
+        currentSource.start(startTime, startOffset);
+    }
+    const source = currentSource;
+    source.onended = () => {
+        if (currentSource !== source) return;
+        if (currentBuffer.isDuet) Studio.stop();
+        currentSource = null;
+        startOffset = currentBuffer.duration;
+        isPlaying = false;
+        if (ROLE === "host") finishCurrentTrack();
+    };
+    isPlaying = true;
+}
+
+function finishCurrentTrack() {
+    if (currentPath && currentPath === lastState?.current_file) {
+        return playbackCommand("remove_from_playlist", {path: currentPath, finished: true});
     }
 }
 
-// === State sync ===
-function sendState(obj) {
-    if (ROLE !== "host") return;
-    fetch(`/api/set_state/${ROOM_CODE}`, {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        credentials: "include",
-        body: JSON.stringify(obj)
-    }).catch(console.error);
-}
-
-function removeFinishedTrack(path) {
-    fetch(`/api/remove_from_playlist/${ROOM_CODE}`, {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        credentials: "include",
-        body: JSON.stringify({ path })
-    }).catch(console.error);
-}
-
-async function handleEnded() {
-    if (ROLE !== "host") return;
-    if (!lastState || !lastState.playlist || !currentPath) return;
-
-    const endedPath = currentPath;
-    const list      = lastState.playlist;
-    const idx       = list.indexOf(endedPath);
-    if (idx < 0) return;
-
-    const nextPath = list[idx + 1];
-    removeFinishedTrack(endedPath);
-
-    if (!nextPath) {
-        isPlaying = false;
-        updatePlayIcon();
-        sendState({ position: currentBuffer ? currentBuffer.duration : 0, is_playing: false });
+async function syncPlayer(state, receivedAt, version) {
+    const path = state.current_file;
+    if (!path) {
+        stopCurrentSource();
+        currentPath = currentBuffer = null;
+        startOffset = 0;
+        bufferCache.clear();
         return;
     }
+    if (!audioCtx || audioCtx.state !== "running") return;
 
-    await setTrack(nextPath, 0, true, true);
-    sendState({ current_file: nextPath, position: 0, is_playing: true });
+    const next = state.playlist[state.playlist.indexOf(path) + 1];
+    for (const cached of bufferCache.keys()) {
+        if (cached !== path && cached !== next) bufferCache.delete(cached);
+    }
+    const buffer = await loadBuffer(path);
+    if (version !== readVersion || changingPlayback) return;
+
+    // Use the server's clock difference, then include the time spent decoding locally.
+    const elapsed = state.is_playing ? Math.max(0, state.server_time - state.position_time)
+        + (performance.now() - receivedAt) / 1000 : 0;
+    const position = Math.min(buffer.duration, state.position + elapsed);
+    const anchorChanged = state.position_time !== lastPositionTime;
+    lastPositionTime = state.position_time;
+    if (currentPath !== path) {
+        stopCurrentSource();
+        currentPath = path;
+        currentBuffer = buffer;
+        startOffset = position;
+    }
+    if (!state.is_playing) {
+        stopCurrentSource();
+        startOffset = position;
+    } else if (position >= buffer.duration) {
+        if (ROLE === "host") await finishCurrentTrack();
+    } else if (!isPlaying || Math.abs(getLocalCurrentTime() - position) > (anchorChanged ? 0.05 : DRIFT_TOLERANCE)) {
+        startSource(position);
+    }
+
+    if (next && !bufferCache.has(next)) loadBuffer(next).catch(() => {});
 }
 
-// === State polling ===
+function renderState(state, previous) {
+    updatePlaylistView(state);
+    Studio.onState(state);
+    Studio.setBusy(state.is_loading);
+    loadingOverlay.style.display = state.is_loading ? "flex" : "none";
+    if (duetStatus && state.duet_status && state.duet_status !== previous?.duet_status) {
+        duetStatus.textContent = state.duet_status;
+    }
+    if (state.load_error !== previous?.load_error) loadError.textContent = state.load_error || "";
+    if (ROLE === "host") {
+        const idx = state.playlist.indexOf(state.current_file);
+        playPauseBtn.disabled = idx < 0;
+        seekBar.disabled = idx < 0;
+        prevBtn.disabled = idx <= 0;
+        nextBtn.disabled = idx < 0 || idx === state.playlist.length - 1;
+        loadBtn.disabled = automixBtn.disabled = state.is_loading;
+        automixBtn.querySelector("span").textContent = state.automix_enabled ? "AUTOMIX ON" : "AUTOMIX OFF";
+        automixBtn.classList.toggle("btn-pill-on", state.automix_enabled);
+        automixBtn.classList.toggle("btn-pill-off", !state.automix_enabled);
+        automixBtn.setAttribute("aria-pressed", String(state.automix_enabled));
+    }
+}
+
 async function refreshState() {
-    let s = null;
+    if (changingPlayback) return;
+    const version = ++readVersion;
     try {
-        const r = await fetch(`/api/state/${ROOM_CODE}`, { credentials: "include" });
-        s = await r.json();
-        if (s.error) { console.error(s.error); setTimeout(refreshState, 800); return; }
-        lastState = s;
-
-        // Loading UI
-        if (s.is_loading) {
-            if (loadBtn)    loadBtn.disabled    = true;
-            if (automixBtn) automixBtn.disabled = true;
-            loadingOverlay.style.display = "flex";
-        } else {
-            if (loadBtn && ROLE === "host")    loadBtn.disabled    = false;
-            if (automixBtn && ROLE === "host") automixBtn.disabled = false;
-            loadingOverlay.style.display = "none";
-        }
-
-        // Playlist UI
-        updatePlaylistView(s);
-
-        // Automix button
-        if (automixBtn && ROLE === "host") {
-            const span = automixBtn.querySelector("span");
-            if (s.automix_enabled) {
-                span.textContent = "AUTOMIX ON";
-                automixBtn.classList.remove("btn-pill-off");
-                automixBtn.classList.add("btn-pill-on");
-            } else {
-                span.textContent = "AUTOMIX OFF";
-                automixBtn.classList.remove("btn-pill-on");
-                automixBtn.classList.add("btn-pill-off");
-            }
-        }
-
-        // Track change detection (guest)
-        if (s.current_file && s.current_file !== lastCurrentFile) {
-            lastCurrentFile = s.current_file;
-            if (ROLE === "guest") {
-                await setTrack(s.current_file, s.position || 0, s.is_playing);
-                lastServerPos = s.position || 0;
-            }
-        } else if (s.current_file && ROLE === "guest") {
-            if (!currentBuffer) {
-                await setTrack(s.current_file, s.position || 0, s.is_playing);
-                lastServerPos = s.position || 0;
-            } else {
-                const serverPos = s.position || 0;
-                const localPos  = getLocalCurrentTime();
-                const posJump   = Math.abs(serverPos - lastServerPos);
-
-                if (s.is_playing && !isPlaying) {
-                    startSource(localPos);
-                } else if (!s.is_playing && isPlaying) {
-                    const pos = localPos;
-                    stopCurrentSource();
-                    startOffset = pos;
-                    isPlaying   = false;
-                    updatePlayIcon();
-                } else if (posJump > 2.0) {
-                    startSource(serverPos);
-                }
-                lastServerPos = serverPos;
-            }
-        }
-
-        // Pre-decode next track
-        if (s.playlist && s.current_file) {
-            const idx  = s.playlist.indexOf(s.current_file);
-            const next = s.playlist[idx + 1];
-            if (next && !bufferCache.has(next)) {
-                loadBuffer(next).catch(() => {});
-            }
-        }
-    } catch (e) { console.error(e); }
-
-    setTimeout(refreshState, 500);
+        const response = await fetch("/api/state/" + ROOM_CODE, {cache: "no-store"});
+        if (!response.ok) throw new Error("방 상태를 가져올 수 없습니다.");
+        const state = await response.json();
+        if (version !== readVersion) return;
+        const previous = lastState;
+        lastState = state;
+        const receivedAt = performance.now();
+        renderState(state, previous);
+        await syncPlayer(state, receivedAt, version);
+    } catch (error) {
+        if (version === readVersion) showError(error);
+    }
 }
-refreshState();
 
-// === UI loop ===
-let lastSyncSent = 0;
+async function poll() {
+    await refreshState();
+    setTimeout(poll, 500);
+}
+
+async function playbackCommand(action, data) {
+    if (ROLE !== "host" || changingPlayback) return;
+    // Invalidate a read or decode that started before this command.
+    changingPlayback = true;
+    readVersion++;
+    try {
+        await postRoom(action, data);
+    } catch (error) {
+        showError(error);
+    } finally {
+        changingPlayback = false;
+    }
+    await refreshState();
+}
+
 function uiLoop() {
-    const t   = getLocalCurrentTime();
-    const dur = currentBuffer ? currentBuffer.duration : 0;
-
-    if (!isNaN(dur)) {
-        seekBar.max   = dur || 0;
-        seekBar.value = Math.min(t, dur) || 0;
-        // Update visual progress bar
-        const pct = dur > 0 ? (Math.min(t, dur) / dur) * 100 : 0;
-        progressFill.style.width = pct + "%";
+    const time = getLocalCurrentTime();
+    const duration = currentBuffer?.duration || 0;
+    if (!seeking) {
+        seekBar.max = duration;
+        seekBar.value = time;
     }
-    currentTimeLabel.innerText = formatTime(t);
-    durationLabel.innerText    = formatTime(dur);
+    const shown = seeking ? Number(seekBar.value) : time;
+    progressFill.style.width = (duration ? shown / duration * 100 : 0) + "%";
+    currentTimeLabel.textContent = formatTime(shown);
+    durationLabel.textContent = formatTime(duration);
+    iconPlay.style.display = isPlaying ? "none" : "";
+    iconPause.style.display = isPlaying ? "" : "none";
+    if (currentBuffer?.isDuet) Studio.tick(currentBuffer, time, isPlaying);
+    else Studio.hideMeter();
 
-    // Automix trigger (mix_map)
-    if (ROLE === "host" && lastState && lastState.mix_map && currentPath) {
-        const m = lastState.mix_map[currentPath];
-        if (m && t >= m.t1) {
-            const endedPath = currentPath;
-            const nextFile  = m.next;
-            const offset    = m.offset || 0;
-            if (nextFile) {
-                removeFinishedTrack(endedPath);
-                setTrack(nextFile, offset, true, true);
-                sendState({ current_file: nextFile, position: offset, is_playing: true });
-            }
-        }
-    }
-
-    // Host position sync
-    if (ROLE === "host" && audioCtx && isPlaying && lastState) {
-        const now = Date.now();
-        if (now - lastSyncSent > 500) {
-            lastSyncSent = now;
-            sendState({ position: getLocalCurrentTime(), is_playing: true });
-        }
-    }
-
+    const transition = lastState?.mix_map[currentPath];
+    if (ROLE === "host" && isPlaying && !changingPlayback && lastState.automix_enabled
+        && transition && time >= transition.t1) finishCurrentTrack();
     requestAnimationFrame(uiLoop);
 }
-requestAnimationFrame(uiLoop);
 
-// === Play/Pause ===
-if (playPauseBtn) {
-    playPauseBtn.onclick = async function () {
-        if (ROLE !== "host") return;
-        ensureAudioContext();
-        if (!lastState || !lastState.current_file) return;
-
-        if (!currentBuffer) {
-            await setTrack(lastState.current_file, lastState.position || 0, false);
-        }
-
-        if (!isPlaying) {
-            startSource(startOffset);
-            sendState({ position: getLocalCurrentTime(), is_playing: true });
-        } else {
-            const pos = getLocalCurrentTime();
-            stopCurrentSource();
-            startOffset = pos;
-            isPlaying   = false;
-            updatePlayIcon();
-            sendState({ position: pos, is_playing: false });
-        }
+if (ROLE === "host") {
+    playPauseBtn.onclick = () => {
+        if (!currentBuffer) return;
+        playbackCommand("set_state", {position: getLocalCurrentTime(), is_playing: !lastState.is_playing});
     };
-}
-
-// === Prev / Next (host only) ===
-if (prevBtn) {
-    prevBtn.onclick = function() {
-        if (ROLE !== "host" || !lastState || !lastState.playlist) return;
-        const list = lastState.playlist;
-        const idx = list.indexOf(currentPath);
-        if (idx > 0) {
-            const prev = list[idx - 1];
-            setTrack(prev, 0, true, true);
-            sendState({ current_file: prev, position: 0, is_playing: true });
-        }
+    const skip = delta => {
+        const index = lastState.playlist.indexOf(lastState.current_file);
+        const path = lastState.playlist[index + delta];
+        if (path) playbackCommand("set_state", {current_file: path, position: 0, is_playing: true});
     };
-}
-if (nextBtn) {
-    nextBtn.onclick = function() {
-        if (ROLE !== "host" || !lastState || !lastState.playlist) return;
-        const list = lastState.playlist;
-        const idx = list.indexOf(currentPath);
-        if (idx >= 0 && idx < list.length - 1) {
-            const next = list[idx + 1];
-            setTrack(next, 0, true, true);
-            sendState({ current_file: next, position: 0, is_playing: true });
+    prevBtn.onclick = () => skip(-1);
+    nextBtn.onclick = () => skip(1);
+    seekBar.oninput = () => { seeking = true; };
+    seekBar.onchange = () => {
+        const position = Number(seekBar.value);
+        seeking = false;
+        // Apply even a short seek on the host; peers correct against the same server anchor.
+        if (currentBuffer) {
+            if (isPlaying) startSource(position);
+            else startOffset = position;
         }
+        playbackCommand("set_state", {position, is_playing: lastState.is_playing});
     };
-}
+    seekBar.onblur = () => { seeking = false; };
 
-// === Seek ===
-seekBar.oninput = function () {
-    if (ROLE !== "host") return;
-    if (!currentBuffer)  return;
-
-    const t = Number(seekBar.value);
-    const clamped = Math.max(0, Math.min(t, currentBuffer.duration));
-    startOffset   = clamped;
-
-    if (isPlaying) startSource(clamped);
-
-    sendState({ position: clamped, is_playing: isPlaying });
-};
-
-// === Volume / Mute ===
-volumeBar.oninput = function () {
-    volumeValue = Number(volumeBar.value);
-    if (masterGain) masterGain.gain.value = muted ? 0 : volumeValue;
-    if (volumeValue === 0) {
-        muted = true;
-        iconVol.style.display = "none";
-        iconMute.style.display = "";
-    } else {
-        muted = false;
-        iconVol.style.display = "";
-        iconMute.style.display = "none";
-    }
-};
-
-muteBtn.onclick = function () {
-    muted = !muted;
-    if (masterGain) masterGain.gain.value = muted ? 0 : volumeValue;
-    if (muted) {
-        iconVol.style.display = "none";
-        iconMute.style.display = "";
-        volumeBar.value = 0;
-    } else {
-        iconVol.style.display = "";
-        iconMute.style.display = "none";
-        if (volumeValue === 0) {
-            volumeValue = 0.5;
-            volumeBar.value = 0.5;
-            if (masterGain) masterGain.gain.value = volumeValue;
-        } else {
-            volumeBar.value = volumeValue;
-        }
-    }
-};
-
-// === LOAD button ===
-if (loadBtn) {
-    loadBtn.onclick = function () {
-        if (ROLE !== "host") return;
-        const urlInput = document.getElementById("url");
-        if (!urlInput) return;
-        const url = urlInput.value.trim();
-        if (!url) return;
-
-        fetch(`/api/load/${ROOM_CODE}`, {
-            method: "POST",
-            headers: {"Content-Type": "application/json"},
-            credentials: "include",
-            body: JSON.stringify({ url })
-        }).catch(console.error);
-
-        urlInput.value = "";
-    };
-
-    // Enter key to load
     const urlInput = document.getElementById("url");
-    if (urlInput) {
-        urlInput.addEventListener("keydown", (e) => {
-            if (e.key === "Enter") {
-                e.preventDefault();
-                loadBtn.click();
-            }
-        });
-    }
-}
-
-// === Automix toggle ===
-if (automixBtn) {
-    automixBtn.onclick = function () {
-        if (ROLE !== "host") return;
-        fetch(`/api/automix/${ROOM_CODE}`, {
-            method: "POST",
-            credentials: "include"
-        })
-        .then(r => r.json())
-        .then(res => {
-            const span = automixBtn.querySelector("span");
-            if (res.automix_enabled) {
-                span.textContent = "AUTOMIX ON";
-                automixBtn.classList.remove("btn-pill-off");
-                automixBtn.classList.add("btn-pill-on");
-            } else {
-                span.textContent = "AUTOMIX OFF";
-                automixBtn.classList.remove("btn-pill-on");
-                automixBtn.classList.add("btn-pill-off");
-            }
-        })
-        .catch(console.error);
+    loadBtn.onclick = async () => {
+        const url = urlInput.value.trim();
+        if (!url) { urlInput.focus(); return; }
+        loadBtn.disabled = true;
+        loadError.textContent = "";
+        try {
+            await postRoom("load", {url});
+            urlInput.value = "";
+            await refreshState();
+        } catch (error) {
+            showError(error);
+            loadBtn.disabled = false;
+        }
+    };
+    urlInput.addEventListener("keydown", e => { if (e.key === "Enter") loadBtn.click(); });
+    automixBtn.onclick = async () => {
+        automixBtn.disabled = true;
+        try { await postRoom("automix"); }
+        catch (error) { showError(error); }
+        await refreshState();
     };
 }
+
+function updateVolume() {
+    const level = muted ? 0 : volumeValue;
+    if (masterGain) masterGain.gain.value = level;
+    volumeBar.value = level;
+    iconVol.style.display = level ? "" : "none";
+    iconMute.style.display = level ? "none" : "";
+    muteBtn.setAttribute("aria-pressed", String(!level));
+}
+volumeBar.oninput = () => {
+    volumeValue = Number(volumeBar.value);
+    muted = volumeValue === 0;
+    updateVolume();
+};
+muteBtn.onclick = () => {
+    muted = !muted;
+    if (!muted && volumeValue === 0) volumeValue = 0.5;
+    updateVolume();
+};
+
+poll();
+requestAnimationFrame(uiLoop);

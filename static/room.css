@@ -446,6 +446,7 @@ body {
 .host-actions {
     display: flex;
     gap: 8px;
+    flex-wrap: wrap;
 }
 
 .btn-pill {
@@ -689,6 +690,9 @@ body {
 }
 
 .click-hint-inner {
+    border: 0;
+    color: var(--text-primary);
+    font-family: inherit;
     background: var(--bg-elevated);
     padding: 20px 32px;
     border-radius: 9999px;
@@ -711,7 +715,57 @@ body {
 }
 
 /* ---- Responsive ---- */
+.duet-panel {
+    margin-top: 14px;
+    padding: 20px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 16px;
+    background: var(--bg-surface);
+}
+.duet-panel fieldset { min-width: 0; padding: 0; border: 0; }
+.duet-panel fieldset + fieldset { margin-top: 24px; }
+.duet-panel legend { margin-bottom: 12px; font-size: 15px; font-weight: 700; }
+.studio-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 12px;
+}
+.studio-fields label { display: grid; gap: 7px; }
+.duet-panel label { color: var(--text-secondary); font-size: 13px; }
+.duet-panel input[type=url], .duet-panel select {
+    min-width: 0;
+    width: 100%;
+    padding: 10px 12px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    color: var(--text-primary);
+    font: inherit;
+    color-scheme: dark;
+}
+.duet-panel :is(input, button, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.duet-panel :is(input[type=checkbox], input[type=range]) { accent-color: var(--accent); }
+.duet-panel input[type=range] { width: 100%; min-width: 0; }
+.studio-sliders { row-gap: 16px; margin: 16px 0; }
+.studio-check, .duet-actions { display: flex; align-items: center; gap: 8px; }
+.duet-actions { flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.duet-actions button { letter-spacing: normal; }
+.studio-swap { align-self: end; justify-self: start; }
+.studio-swap[aria-pressed=true] { color: var(--accent); }
+.studio-meter, .duet-status:not(:empty), .room-error:not(:empty) {
+    margin-top: 12px;
+    font-size: 13px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+.studio-meter, .duet-status { color: var(--text-secondary); }
+.room-error { color: var(--negative); }
+.playlist-item:focus-within .pl-remove { display: flex; }
+@media (hover: none) { .pl-remove { display: flex; } }
 @media (max-width: 480px) {
+    .studio-fields:not(.studio-sliders) { grid-template-columns: 1fr; }
+    .duet-panel { padding: 16px; }
     .album-art {
         width: 180px;
         height: 180px;
