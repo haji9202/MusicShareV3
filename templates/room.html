@@ -26,8 +26,31 @@
             <span class="badge {% if role == 'host' %}badge-host{% else %}badge-guest{% endif %}">
                 {% if role == "host" %}HOST{% else %}GUEST{% endif %}
             </span>
+            <button id="endSessionBtn" type="button" class="btn-end-session"
+                    title="{% if role == 'host' %}방을 끝내고 모든 곡을 지웁니다{% else %}이 방에서 나갑니다{% endif %}">
+                {% if role == "host" %}세션 종료{% else %}나가기{% endif %}
+            </button>
         </div>
     </header>
+
+    <!-- 세션 종료 확인 (페이지 안 확인 상자: 브라우저 confirm 은 페이지 전체를 멈춰서 쓰지 않음) -->
+    <div id="endConfirm" class="session-notice" hidden>
+        <div class="session-notice-box">
+            <p>세션을 종료하면 방이 사라지고 게스트 연결도 끊겨요.<br>받은 곡과 듀엣 파일도 삭제돼요.</p>
+            <div class="session-confirm-actions">
+                <button id="endConfirmYes" type="button" class="btn-end-session">세션 종료</button>
+                <button id="endConfirmNo" type="button" class="btn-session-cancel">취소</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 방이 끝났거나, 같은 IP 에서 다른 페이지가 열려 있을 때 -->
+    <div id="sessionNotice" class="session-notice" hidden>
+        <div class="session-notice-box">
+            <p id="sessionNoticeText"></p>
+            <a href="/" class="btn-session-home">처음 화면으로</a>
+        </div>
+    </div>
 
     <!-- Main content area -->
     <main class="main-content">
