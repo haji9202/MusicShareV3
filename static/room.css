@@ -784,3 +784,67 @@ body {
         justify-content: center;
     }
 }
+
+
+/* === 세션 종료 / 나가기 === */
+.btn-end-session {
+    margin-left: 8px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(243, 114, 127, 0.5);
+    background: rgba(243, 114, 127, 0.12);
+    color: #f3727f;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+}
+.btn-end-session:hover { background: rgba(243, 114, 127, 0.25); }
+.btn-end-session:disabled { opacity: 0.5; cursor: default; }
+
+.session-notice {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.82);
+}
+.session-notice[hidden] { display: none; }
+.session-notice-box {
+    max-width: 380px;
+    margin: 0 20px;
+    padding: 24px;
+    border-radius: 16px;
+    background: #181818;
+    color: #e5e7eb;
+    text-align: center;
+    line-height: 1.6;
+}
+.btn-session-home {
+    display: inline-block;
+    margin-top: 14px;
+    padding: 8px 18px;
+    border-radius: 999px;
+    background: #1ed760;
+    color: #000;
+    font-weight: 700;
+    text-decoration: none;
+}
+
+.session-confirm-actions {
+    display: flex;
+    justify-content: center;
+    gap: 10px;
+    margin-top: 14px;
+}
+.session-confirm-actions .btn-end-session { margin-left: 0; padding: 8px 16px; font-size: 13px; }
+.btn-session-cancel {
+    padding: 8px 16px;
+    border-radius: 999px;
+    border: 1px solid #3f3f46;
+    background: transparent;
+    color: #e5e7eb;
+    font-weight: 700;
+    cursor: pointer;
+}

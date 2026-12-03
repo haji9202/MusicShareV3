@@ -443,11 +443,75 @@ function renderState(state, previous) {
     }
 }
 
+// === 세션 (탭 ID, 방 종료, IP 당 페이지 1개) ===
+// 탭마다 다른 ID. 새로고침해도 같은 탭이면 유지된다 (sessionStorage).
+const CLIENT_ID = (() => {
+    const key = "msv3_client_id";
+    let id = sessionStorage.getItem(key);
+    if (!id) {
+        id = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now());
+        sessionStorage.setItem(key, id);
+    }
+    return id;
+})();
+let sessionClosed = false;
+
+function closeSession(message) {
+    if (sessionClosed) return;
+    sessionClosed = true;
+    try { stopCurrentSource(); } catch (e) {}
+    document.getElementById("sessionNoticeText").textContent = message;
+    document.getElementById("sessionNotice").hidden = false;
+}
+
+// 탭을 닫거나 다른 곳으로 이동하면 페이지 자리를 바로 반납 (같은 IP 로 곧바로 다시 들어올 수 있게)
+window.addEventListener("pagehide", () => {
+    if (!sessionClosed) {
+        navigator.sendBeacon("/api/leave/" + ROOM_CODE + "?client=" + encodeURIComponent(CLIENT_ID));
+    }
+});
+
+const endSessionBtn = document.getElementById("endSessionBtn");
+if (endSessionBtn) {
+    const endConfirm = document.getElementById("endConfirm");
+    // 호스트는 페이지 안 확인 상자를 거친다 (재생·동기화는 계속 진행)
+    endSessionBtn.onclick = () => {
+        if (ROLE === "host") endConfirm.hidden = false;
+        else endSession();
+    };
+    document.getElementById("endConfirmNo").onclick = () => { endConfirm.hidden = true; };
+    document.getElementById("endConfirmYes").onclick = () => endSession();
+
+    async function endSession() {
+        endSessionBtn.disabled = true;
+        sessionClosed = true;
+        try { stopCurrentSource(); } catch (e) {}
+        const url = ROLE === "host"
+            ? "/api/end/" + ROOM_CODE
+            : "/api/leave/" + ROOM_CODE + "?exit=1&client=" + encodeURIComponent(CLIENT_ID);
+        try {
+            await fetch(url, {method: "POST"});
+        } finally {
+            location.href = ROLE === "host" ? "/?notice=ended" : "/?notice=left";
+        }
+    }
+}
+
 async function refreshState() {
-    if (changingPlayback) return;
+    if (changingPlayback || sessionClosed) return;
     const version = ++readVersion;
     try {
-        const response = await fetch("/api/state/" + ROOM_CODE, {cache: "no-store"});
+        const response = await fetch("/api/state/" + ROOM_CODE,
+                                     {cache: "no-store", headers: {"X-Client-Id": CLIENT_ID}});
+        if (response.status === 404) {
+            closeSession("호스트가 세션을 종료해서 방이 사라졌어요.");
+            return;
+        }
+        if (response.status === 409) {
+            const info = await response.json().catch(() => ({}));
+            closeSession(info.message || "이 IP에서 이미 다른 방 페이지가 열려 있어요.");
+            return;
+        }
         if (!response.ok) throw new Error("방 상태를 가져올 수 없습니다.");
         const state = await response.json();
         if (version !== readVersion) return;
@@ -463,7 +527,7 @@ async function refreshState() {
 
 async function poll() {
     await refreshState();
-    setTimeout(poll, 500);
+    if (!sessionClosed) setTimeout(poll, 500);
 }
 
 async function playbackCommand(action, data) {

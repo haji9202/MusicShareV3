@@ -7,6 +7,12 @@ from unittest.mock import patch
 import app as music
 
 
+def client_at(ip):
+    c = music.app.test_client()
+    c.environ_base["REMOTE_ADDR"] = ip   # 사람마다 다른 IP (IP 당 방 페이지 1개 규칙)
+    return c
+
+
 class RoomIntegrationTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -14,11 +20,13 @@ class RoomIntegrationTest(unittest.TestCase):
         self.root = Path(directory.name)
         self.enterContext(patch.object(music, "DATA_DIR", directory.name))
         self.enterContext(patch.object(music, "ROOMS", {}))
-        self.host = music.app.test_client()
+        self.enterContext(patch.object(music, "PAGES", {}))
+        # 사람마다 다른 IP (IP 당 방 페이지 1개 규칙)
+        self.host = client_at("10.0.0.1")
         self.code = self.host.get("/host").location.rsplit("/", 1)[-1]
         self.room_dir = self.root / self.code
         self.room_dir.mkdir()
-        self.guest = music.app.test_client()
+        self.guest = client_at("10.0.0.2")
         self.guest.post("/join", data={"code": self.code.lower()})
 
     def state(self):
@@ -49,7 +57,7 @@ class RoomIntegrationTest(unittest.TestCase):
         settings = {"mode": "alternate", "swap": True, "pan": 0.6, "harmony_gain": 0.25}
         url = f"/api/studio_settings/{self.code}"
         self.assertEqual(self.guest.post(url, json=settings).status_code, 403)
-        other_host = music.app.test_client()
+        other_host = client_at("10.0.0.3")
         other_host.get("/host")
         self.assertEqual(other_host.post(url, json=settings).status_code, 403)
         self.assertEqual(self.host.post(url, json=settings).status_code, 200)

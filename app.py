@@ -1,4 +1,5 @@
 import os
+import shutil
 import uuid
 import time
 import copy
@@ -14,6 +15,10 @@ from audio_download import COVER_TYPES, download_track
 from automix import automix_make_next_track
 
 app = Flask(__name__)
+if os.environ.get("MUSICSHARE_TRUST_PROXY") == "1":
+    # Cloudflare Tunnel·ngrok 등 프록시 뒤에서 실행할 때 X-Forwarded-For 의 실제 사용자 IP 사용
+    from werkzeug.middleware.proxy_fix import ProxyFix
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1)
 # 운영 시에는 환경변수로 고정 키를 지정하세요. (미지정 시 재시작마다 세션이 초기화됨)
 app.secret_key = os.environ.get("MUSICSHARE_SECRET_KEY") or os.urandom(32).hex()
 
@@ -23,6 +28,15 @@ os.makedirs(DATA_DIR, exist_ok=True)
 
 ROOMS = {}
 ROOM_LOCK = Lock()
+
+# ---- 방 수명 / IP 제한 ----
+# IP 하나당 동시에 열 수 있는 방 페이지는 1개. 같은 PC에서 호스트·게스트를 같이 시험할 때는
+# MUSICSHARE_ONE_PAGE_PER_IP=0 으로 끈다.
+ONE_PAGE_PER_IP = os.environ.get("MUSICSHARE_ONE_PAGE_PER_IP", "1") != "0"
+PAGE_TTL = 15.0       # 이 시간 동안 상태 요청이 없으면 그 페이지는 닫힌 것으로 본다
+HOST_GRACE = 30.0     # 호스트 페이지가 이 시간 동안 없으면 방과 파일을 지운다 (새로고침 여유)
+ORPHAN_AGE = 60.0     # 방이 없는 data 폴더는 이 시간이 지나면 지운다
+PAGES = {}            # ip -> {"client": 탭 ID 또는 None(입장 직후 예약), "room": 코드, "seen": 시각}
 DUET_LOCK = Lock()   # 듀엣 믹스는 GPU를 많이 써서 한 번에 하나씩
 
 # 듀엣 스튜디오(추가 기능) 실시간 믹스 설정 기본값. 호스트가 바꾸면 게스트도 같은 값으로 섞는다.
@@ -37,6 +51,81 @@ STUDIO_DEFAULT = {
     "harmony_gain": 0.35,  # 화음 트랙 볼륨 (3-3)
 }
 STUDIO_MODES = ("stereo", "sweep", "alternate", "follow")
+
+
+def client_ip():
+    return request.remote_addr or "unknown"
+
+
+def _page_active(page, now):
+    return page is not None and now - page["seen"] < PAGE_TTL
+
+
+def _hosted_room(ip):
+    """이 IP 가 호스트인 살아 있는 방 코드 (ROOM_LOCK 안에서 호출)"""
+    for code, room in ROOMS.items():
+        if room.get("host_ip") == ip:
+            return code
+    return None
+
+
+def _remove_dir_later(path, delays=(0, 3, 10, 30)):
+    """방 폴더 삭제. 게스트가 받는 중이라 잠긴 파일이 있으면 몇 초 뒤 다시 시도."""
+    def work():
+        for d in delays:
+            if d:
+                time.sleep(d)
+            shutil.rmtree(path, ignore_errors=True)
+            if not os.path.exists(path):
+                return
+        print("ROOM DIR REMOVE FAILED (locked):", path)
+    Thread(target=work, daemon=True).start()
+
+
+def delete_room(code):
+    """방과 그 방의 모든 파일을 지운다 (호스트 종료·호스트 부재)."""
+    with ROOM_LOCK:
+        room = ROOMS.pop(code, None)
+        for ip in [ip for ip, page in PAGES.items() if page["room"] == code]:
+            del PAGES[ip]
+    _remove_dir_later(os.path.join(DATA_DIR, code))
+    return room is not None
+
+
+def sweep_rooms(now=None):
+    """호스트가 떠난 방, 닫힌 페이지, 방이 없는 data 폴더 정리."""
+    now = now or time.time()
+    with ROOM_LOCK:
+        expired = [c for c, r in ROOMS.items() if now - r.get("host_seen", now) > HOST_GRACE]
+        for ip in [ip for ip, page in PAGES.items() if not _page_active(page, now)]:
+            del PAGES[ip]
+        live = set(ROOMS) - set(expired)
+    for code in expired:
+        print("ROOM EXPIRED (host left):", code)
+        delete_room(code)
+    if os.path.isdir(DATA_DIR):
+        for name in os.listdir(DATA_DIR):
+            path = os.path.join(DATA_DIR, name)
+            if name in live or name in expired or not os.path.isdir(path):
+                continue
+            try:
+                if now - os.path.getmtime(path) > ORPHAN_AGE:
+                    _remove_dir_later(path)
+            except OSError:
+                pass
+    return expired
+
+
+def _sweeper():
+    while True:
+        time.sleep(5)
+        try:
+            sweep_rooms()
+        except Exception as e:   # 정리 실패가 서버를 멈추지 않게
+            print("SWEEP ERROR:", repr(e))
+
+
+Thread(target=_sweeper, daemon=True, name="room-sweeper").start()
 
 
 def is_studio_file(p):
@@ -85,7 +174,7 @@ def is_host(code):
     return session.get("role") == "host" and session.get("room") == code
 
 
-def create_room():
+def create_room(host_ip=None):
     with ROOM_LOCK:
         code = generate_room_code()
         while code in ROOMS or os.path.exists(os.path.join(DATA_DIR, code)):
@@ -109,7 +198,12 @@ def create_room():
             "duet_status": None,
             "stems": {},                       # 스튜디오 듀엣 스템 파일 이름 -> 경로
             "studio": dict(STUDIO_DEFAULT),
+            "host_ip": host_ip,
+            "host_seen": time.time(),          # 호스트 페이지가 마지막으로 상태를 받은 시각
         }
+        if host_ip is not None:
+            # 첫 상태 요청 전까지 이 IP 의 페이지 자리를 예약 (그사이 다른 탭이 못 끼어들게)
+            PAGES[host_ip] = {"client": None, "room": code, "seen": time.time()}
     return code
 
 
@@ -494,14 +588,38 @@ def _clean_studio_settings(data, cur):
 # ROUTES
 # ============================
 
+NOTICES = {
+    "ended": "방이 종료되었어요.",
+    "left": "방에서 나왔어요.",
+}
+MSG_OTHER_PAGE = "이 IP에서 이미 열려 있는 방 페이지가 있어요. 그 페이지를 쓰거나 '세션 종료/나가기' 후 다시 시도해 주세요."
+MSG_ALREADY_HOSTING = "이 IP로 만든 방이 아직 남아 있어요. 그 방에서 '세션 종료'를 누르거나, 호스트 페이지를 닫고 30초 뒤에 다시 시도해 주세요."
+
+
+def landing_error(message, status=409, code=""):
+    return render_template("landing.html", join_error=message, entered_code=code), status
+
+
 @app.route("/")
 def landing():
-    return render_template("landing.html")
+    return render_template("landing.html", join_error=NOTICES.get(request.args.get("notice")))
 
 
 @app.route("/host")
 def host():
-    room = create_room()
+    ip, now = client_ip(), time.time()
+    if ONE_PAGE_PER_IP:
+        with ROOM_LOCK:
+            page = PAGES.get(ip)
+            hosted = _hosted_room(ip)
+        if _page_active(page, now):
+            return landing_error(MSG_OTHER_PAGE)
+        if hosted:
+            # 호스트가 탭을 닫았다가 30초 안에 돌아온 경우: 새 방 대신 원래 방으로
+            if is_host(hosted):
+                return redirect(url_for("room_page", code=hosted))
+            return landing_error(MSG_ALREADY_HOSTING)
+    room = create_room(host_ip=ip)
     session["role"] = "host"
     session["room"] = room
     return redirect(url_for("room_page", code=room))
@@ -512,6 +630,16 @@ def join():
     code = request.form.get("code", "").upper().strip()
     if not get_room(code):
         return render_template("landing.html", join_error="방 코드를 다시 확인해 주세요.", entered_code=code), 404
+    ip, now = client_ip(), time.time()
+    if ONE_PAGE_PER_IP:
+        with ROOM_LOCK:
+            page = PAGES.get(ip)
+            hosted = _hosted_room(ip)
+            blocked = _page_active(page, now) or (hosted and hosted != code)
+            if not blocked:
+                PAGES[ip] = {"client": None, "room": code, "seen": now}
+        if blocked:
+            return landing_error(MSG_ALREADY_HOSTING if hosted and hosted != code else MSG_OTHER_PAGE, code=code)
     # 자기가 만든 방에 다시 들어오는 경우는 호스트 유지
     if not is_host(code):
         session["role"] = "guest"
@@ -522,9 +650,46 @@ def join():
 @app.route("/room/<code>")
 def room_page(code):
     if not get_room(code):
-        return "존재하지 않는 방", 404
+        return redirect(url_for("landing", notice="ended"))
+    if ONE_PAGE_PER_IP:
+        ip, now = client_ip(), time.time()
+        with ROOM_LOCK:
+            page = PAGES.get(ip)
+            hosted = _hosted_room(ip)
+        # 다른 방 페이지가 열려 있거나, 이 IP 가 호스트인 다른 방이 살아 있으면 막는다.
+        # (같은 방이면 새로고침일 수 있으니 페이지가 뜬 뒤 탭 ID 로 판단)
+        if (_page_active(page, now) and page["room"] != code) or (hosted and hosted != code):
+            return landing_error(MSG_OTHER_PAGE)
     role = "host" if is_host(code) else "guest"
     return render_template("room.html", code=code, role=role)
+
+
+@app.route("/api/end/<code>", methods=["POST"])
+def api_end(code):
+    """호스트의 '세션 종료': 방과 파일을 바로 지운다. 게스트는 다음 상태 요청에서 종료 안내."""
+    if not is_host(code):
+        return jsonify({"error": "host only"}), 403
+    delete_room(code)
+    session.pop("room", None)
+    session.pop("role", None)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/leave/<code>", methods=["POST"])
+def api_leave(code):
+    """페이지 자리 반납. 탭을 닫을 때(sendBeacon)와 게스트 '나가기' 버튼에서 호출.
+    호스트가 탭을 닫아도 방은 HOST_GRACE 동안 남는다 (새로고침이면 바로 다시 연결)."""
+    ip = client_ip()
+    client = request.args.get("client")
+    exit_room = request.args.get("exit") == "1"
+    with ROOM_LOCK:
+        page = PAGES.get(ip)
+        if page and page["room"] == code and page["client"] in (client, None):
+            del PAGES[ip]
+    if exit_room and not is_host(code):
+        session.pop("room", None)
+        session.pop("role", None)
+    return jsonify({"ok": True})
 
 
 # ============================
@@ -533,9 +698,22 @@ def room_page(code):
 
 @app.route("/api/state/<code>")
 def api_state(code):
-    room = get_room(code)
-    if not room:
-        return jsonify({"error": "no room"}), 404
+    ip, now = client_ip(), time.time()
+    client = request.headers.get("X-Client-Id") or request.args.get("client")
+    host = is_host(code)
+    with ROOM_LOCK:
+        live = ROOMS.get(code)
+        if not live:
+            return jsonify({"error": "no room", "ended": True}), 404
+        page = PAGES.get(ip)
+        if (ONE_PAGE_PER_IP and client and _page_active(page, now)
+                and page["client"] not in (client, None)):
+            return jsonify({"error": "other_page", "message": MSG_OTHER_PAGE}), 409
+        if client:
+            PAGES[ip] = {"client": client, "room": code, "seen": now}
+        if host:
+            live["host_seen"] = now
+        room = copy.deepcopy(live)
     return jsonify(client_view(room))
 
 
