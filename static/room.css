@@ -753,6 +753,7 @@ body {
 .duet-actions button { letter-spacing: normal; }
 .studio-swap { align-self: end; justify-self: start; }
 .studio-swap[aria-pressed=true] { color: var(--accent); }
+.studio-toggles { display: flex; flex-wrap: wrap; gap: 8px; align-self: end; }
 .studio-meter, .duet-status:not(:empty), .room-error:not(:empty) {
     margin-top: 12px;
     font-size: 13px;

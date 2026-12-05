@@ -11,7 +11,7 @@
 
 const Studio = (() => {
     const DEFAULT = {
-        mode: "stereo", pan: 1.0, swap: false, sweep: 16,
+        mode: "stereo", pan: 1.0, swap: false, both: false, sweep: 16,
         other_gain: 0.15, loud: false, chorus: false, harmony_gain: 0.35,
         key: "normal",
     };
@@ -396,6 +396,13 @@ const Studio = (() => {
             if (boost > 1.12) note = note || `성량 맞춤 +${(20 * Math.log10(boost)).toFixed(0)}dB`;
         }
 
+        // 동시 음향: 두 곡을 양쪽 귀에 똑같이. 겹쳐서 커지는 만큼 각각 -3dB (전체 크기는 비슷하게)
+        if (s.both) {
+            pM = pS = 0;
+            gM *= Math.SQRT1_2;
+            gS *= Math.SQRT1_2;
+        }
+
         const gH = track.buffers.harmony ? s.harmony_gain : 0;
         return { gM, gS, gH, pM, pS, active, note };
     }
@@ -450,7 +457,9 @@ const Studio = (() => {
         }
         const m = computeMix(track, t);
         const pct = v => `${Math.round(v * 100)}%`;
-        let txt = `🎧 ${MODE_LABEL[settings.mode] || settings.mode} · 메인 ${sideName(m.pM)} ${pct(m.gM)} · 서브 ${sideName(m.pS)} ${pct(m.gS)}`;
+        let txt = settings.both
+            ? `🎧 동시 음향 · 양쪽 귀에 메인 ${pct(m.gM)} + 서브 ${pct(m.gS)}`
+            : `🎧 ${MODE_LABEL[settings.mode] || settings.mode} · 메인 ${sideName(m.pM)} ${pct(m.gM)} · 서브 ${sideName(m.pS)} ${pct(m.gS)}`;
         if (track.buffers.harmony) txt += ` · 화음 ${pct(m.gH)}`;
         const man = track.manifest;
         if (man.kind === "lr") {
@@ -485,7 +494,7 @@ const Studio = (() => {
     const $ = id => document.getElementById(id);
     const ui = {
         panel: $("extraPanel"), btn: $("extraBtn"),
-        mode: $("studioMode"), swap: $("studioSwap"), pan: $("studioPan"),
+        mode: $("studioMode"), swap: $("studioSwap"), both: $("studioBoth"), pan: $("studioPan"),
         sweep: $("studioSweep"), sweepVal: $("studioSweepVal"),
         other: $("studioOther"), harm: $("studioHarm"),
         loud: $("studioLoud"), chorus: $("studioChorus"),
@@ -506,6 +515,7 @@ const Studio = (() => {
         if (ui.chorus) ui.chorus.checked = !!settings.chorus;
         if (ui.sweepVal) ui.sweepVal.textContent = `${Math.round(settings.sweep)}초`;
         if (ui.swap) ui.swap.setAttribute("aria-pressed", String(settings.swap));
+        if (ui.both) ui.both.setAttribute("aria-pressed", String(!!settings.both));
         set(ui.duetKey, settings.key);
     }
 
@@ -541,6 +551,7 @@ const Studio = (() => {
         };
         ui.mode.onchange = () => sendSettings({ mode: ui.mode.value });
         ui.swap.onclick = () => sendSettings({ swap: !settings.swap });
+        ui.both.onclick = () => sendSettings({ both: !settings.both });
         ui.pan.oninput = () => sendSettings({ pan: Number(ui.pan.value) });
         ui.sweep.oninput = () => sendSettings({ sweep: Number(ui.sweep.value) });
         ui.other.oninput = () => sendSettings({ other_gain: Number(ui.other.value) });

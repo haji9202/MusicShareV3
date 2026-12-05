@@ -45,6 +45,7 @@ STUDIO_DEFAULT = {
     "mode": "stereo",      # stereo(좌우 고정) / sweep(좌우 넘기기) / alternate(소절 번갈아) / follow(높은 쪽 메인)
     "pan": 1.0,            # 좌우 벌림 0~1
     "swap": False,         # 메인/서브 좌우 바꾸기
+    "both": False,         # 동시 음향: 두 곡을 양쪽 귀에 똑같이 (좌우 분리 없음)
     "sweep": 16.0,         # sweep 한 바퀴 시간(초)
     "other_gain": 0.15,    # alternate/follow 에서 쉬는 쪽 볼륨
     "loud": False,         # 성량 맞춤 (2-1)
@@ -581,7 +582,7 @@ def _clean_studio_settings(data, cur):
                 out[key] = float(min(hi, max(lo, float(data[key]))))
             except (TypeError, ValueError):
                 pass
-    for key in ("swap", "loud", "chorus"):
+    for key in ("swap", "both", "loud", "chorus"):
         if key in data:
             out[key] = bool(data[key])
     return out
