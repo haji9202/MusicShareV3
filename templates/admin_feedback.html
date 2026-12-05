@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex">
+<title>피드백 모아보기 — hajiMusicShareV3</title>
+<style>
+  body { font-family: "Malgun Gothic", sans-serif; background:#0f0f0f; color:#e5e7eb; margin:0; padding:24px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .sub { color:#9ca3af; font-size:13px; margin-bottom:18px; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:16px; }
+  .chip { padding:6px 12px; border-radius:999px; background:#1f1f1f; color:#e5e7eb; text-decoration:none; font-size:13px; }
+  .chip.on { background:#1ed760; color:#000; font-weight:700; }
+  .csv { margin-left:auto; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  td:first-child { white-space:nowrap; }
+  th, td { text-align:left; padding:10px 8px; border-bottom:1px solid #262626; vertical-align:top; }
+  th { color:#9ca3af; font-weight:600; }
+  .msg { white-space:pre-wrap; max-width:520px; }
+  .tag { font-size:11px; padding:2px 8px; border-radius:999px; background:#262626; white-space:nowrap; }
+  .tag.bug { background:#4c1d1d; } .tag.sound { background:#1e3a5f; } .tag.idea { background:#14532d; }
+  .done td { opacity:.5; }
+  .meta { color:#9ca3af; font-size:11px; }
+  button { white-space:nowrap; padding:4px 10px; border-radius:999px; border:1px solid #3f3f46; background:transparent; color:#e5e7eb; cursor:pointer; font-size:12px; }
+  .empty { color:#9ca3af; padding:30px 0; }
+</style>
+</head>
+<body>
+<h1>피드백 모아보기</h1>
+<div class="sub">전체 {{ total }}개 · 새 피드백 {{ new_count }}개</div>
+
+{% set q = "?token=" ~ token %}
+<div class="chips">
+  <a class="chip {% if not kind %}on{% endif %}" href="{{ q }}&status={{ status }}">전체</a>
+  {% for k, label in types.items() %}
+  <a class="chip {% if kind == k %}on{% endif %}" href="{{ q }}&type={{ k }}&status={{ status }}">{{ label }} {{ counts[k] }}</a>
+  {% endfor %}
+  <span style="width:16px"></span>
+  <a class="chip {% if not status %}on{% endif %}" href="{{ q }}&type={{ kind }}">모든 상태</a>
+  {% for k, label in statuses.items() %}
+  <a class="chip {% if status == k %}on{% endif %}" href="{{ q }}&type={{ kind }}&status={{ k }}">{{ label }}</a>
+  {% endfor %}
+  <a class="chip csv" href="/admin/feedback.csv{{ q }}">CSV 내려받기</a>
+</div>
+
+{% if items %}
+<table>
+  <tr><th>시간</th><th>종류</th><th>내용</th><th>보낸 곳</th><th>상태</th></tr>
+  {% for it in items %}
+  <tr class="{{ it.status }}">
+    <td>{{ it.time }}</td>
+    <td><span class="tag {{ it.type }}">{{ types.get(it.type, it.type) }}</span></td>
+    <td class="msg">{{ it.message }}{% if it.contact %}<div class="meta">연락처: {{ it.contact }}</div>{% endif %}</td>
+    <td class="meta">{% if it.room %}방 {{ it.room }} ({{ "호스트" if it.role == "host" else "게스트" }}){% else %}처음 화면{% endif %}<br>보낸 사람 {{ it.sender }}</td>
+    <td>
+      <form method="post" action="/admin/feedback/{{ it.id }}/status{{ q }}&type={{ kind }}&filter={{ status }}">
+        {% if it.status == "done" %}
+        <input type="hidden" name="status" value="new"><button>다시 열기</button>
+        {% else %}
+        <input type="hidden" name="status" value="done"><button>처리함</button>
+        {% endif %}
+      </form>
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<div class="empty">해당하는 피드백이 없어요.</div>
+{% endif %}
+</body>
+</html>
