@@ -277,7 +277,11 @@ def refine_offset(ref_mono, y_mono, approx_shift, search=0.3):
     sr = ANALYSIS_SR
     a = librosa.onset.onset_strength(y=librosa.resample(ref_mono, orig_sr=SR, target_sr=sr), sr=sr, hop_length=hop)
     b = librosa.onset.onset_strength(y=librosa.resample(y_mono, orig_sr=SR, target_sr=sr), sr=sr, hop_length=hop)
-    fr = sr / hop
+    return _best_env_shift(a, b, approx_shift, sr / hop, search)
+
+
+def _best_env_shift(a, b, approx_shift, fr, search=0.3):
+    """onset envelope a(기준), b 사이에서 b(t + s) ≈ a(t) 인 s 를 approx_shift ± search 안에서 찾는다"""
     best, best_s = -np.inf, approx_shift
     for s in np.arange(approx_shift - search, approx_shift + search, 1 / fr):
         k = int(round(s * fr))
@@ -566,4 +570,93 @@ def make_lr_duet(main_path, sub_path, out_path, *, match_key=True, pan_amount=1.
         "path_consistency": round(consistency, 2),
         "auto_different_song": auto_beat is not None,
         "duration_sec": round(n / SR, 1),
+    }
+
+
+############################################################
+# 7. 브라우저 믹스용 설정값 (보컬 분리·오디오 처리 없음)
+############################################################
+
+def _time_knots(grid, sub_t, tol=1e-3):
+    """(메인 시각, 서브 시각) 꺾은선에서 기울기가 바뀌는 점만 남긴다"""
+    keep = [0]
+    for i in range(1, len(grid) - 1):
+        d0 = (sub_t[i] - sub_t[i - 1]) / (grid[i] - grid[i - 1])
+        d1 = (sub_t[i + 1] - sub_t[i]) / (grid[i + 1] - grid[i])
+        if abs(d1 - d0) > tol:
+            keep.append(i)
+    keep.append(len(grid) - 1)
+    return [[round(float(grid[i]), 3), round(float(sub_t[i]), 3)] for i in keep]
+
+
+def _active_rms(x, frame=2048):
+    fr = librosa.feature.rms(y=x, frame_length=frame, hop_length=frame // 2)[0]
+    fr = fr[fr >= np.percentile(fr, 30)]
+    return float(np.sqrt(np.mean(fr ** 2))) + 1e-9
+
+
+def plan_lr_duet(main_path, sub_path, *, progress=None):
+    """
+    좌우음향 듀엣을 '브라우저에서' 섞기 위한 설정값만 계산한다 (make_lr_duet 의 분석 부분).
+      - 키 차이 / 키가 낮은 쪽 / 올릴 반음 수
+      - 시간 대응표 time_map: [[메인 시각, 서브 시각], ...] 꺾은선 (사이 값은 직선 보간)
+      - 두 곡 음량을 맞추는 배율
+    보컬 분리를 하지 않고(반주 포함 전체 화성 + onset 으로 정렬), 출력 파일도 만들지 않는다.
+    4분 곡 두 개 기준 CPU 로 몇 초면 끝난다.
+    """
+    sr = ANALYSIS_SR
+    _log(progress, "곡 불러오는 중")
+    ym, _ = librosa.load(main_path, sr=sr, mono=True)
+    ys, _ = librosa.load(sub_path, sr=sr, mono=True)
+    dur = len(ym) / sr
+
+    _log(progress, "키 분석 / 시간 정렬 중")
+    cm = librosa.feature.chroma_cqt(y=ym, sr=sr, hop_length=HOP)
+    cs = librosa.feature.chroma_cqt(y=ys, sr=sr, hop_length=HOP)
+    k, tm, ts, (a, b, resid, inlier) = choose_key_and_align(cm, cs)
+    same, consistency = looks_like_same_song(tm, ts, resid)
+    align = {"align_residual_sec": round(resid, 3), "path_consistency": round(consistency, 2),
+             "auto_different_song": not same}
+    key_m = detect_key(cm)
+    if not same:
+        _log(progress, "같은 노래가 아닌 것 같아 박자만 맞추는 중")
+        from duet_studio import beat_plan
+        knots, k, info = beat_plan(ym, ys)
+        align.update(info, align_mode="beat(auto)")
+    else:
+        g, o = smooth_time_map(tm, ts, win_sec=21.0)
+        share = float(np.mean(np.abs(o - (a * g + b - g)) <= 0.3))
+        align["on_line_share"] = round(share, 2)
+        if share >= 0.5:
+            if abs(a - 1) < 0.002:
+                a = 1.0
+            ea = librosa.onset.onset_strength(y=ym, sr=sr, hop_length=64)
+            eb = librosa.onset.onset_strength(y=ys, sr=sr, hop_length=64)
+            if a != 1.0:   # 서브를 메인 템포로 늘인 것과 같은 envelope
+                eb = np.interp(np.arange(0, len(eb) / a) * a, np.arange(len(eb)), eb)
+            offset = _best_env_shift(ea, eb, b / a, sr / 64)
+            # out(t) = sub(a * (t + offset))
+            knots = [[0.0, round(a * offset, 4)], [round(dur, 3), round(a * (dur + offset), 4)]]
+            align.update(align_mode="linear", tempo_ratio=round(a, 5), offset_sec=round(offset, 3))
+        else:
+            grid, off = smooth_time_map(tm, ts)
+            knots = _time_knots(grid, grid + off)
+            align.update(align_mode="piecewise")
+
+    main_is_lower = k <= 6
+    shift = (k if main_is_lower else 12 - k) % 12
+    rm, rs = _active_rms(ym), _active_rms(ys)
+    target = max(rm, rs)
+    return {
+        "version": 1,
+        "kind": "lr",
+        "duration": round(dur, 3),
+        "main_key": key_m["name"],
+        "sub_key": f"{KEY_NAMES[(key_m['tonic'] + k) % 12]} {key_m['mode']}",
+        "sub_minus_main_semitones": int(k),
+        "lower": "main" if main_is_lower else "sub",
+        "pitch_shift": int(shift),
+        "time_map": knots,
+        "gain": {"main": round(target / rm, 4), "sub": round(target / rs, 4)},
+        "align": align,
     }

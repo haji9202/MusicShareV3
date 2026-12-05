@@ -161,35 +161,33 @@ def _track_offsets(a22, b22, period, init_offset, beats_per_win=8, step_beats=4)
     return np.array(times), offs
 
 
-def align_different_song(ym, ys):
-    """다른 노래: 템포를 메인에 맞추고 박자 위치(한 마디 안)만 맞춘다"""
-    a22 = librosa.resample(ym, orig_sr=SR, target_sr=22050)
-    b22 = librosa.resample(ys, orig_sr=SR, target_sr=22050)
+def _tempo_ratio(a22, b22):
+    """(메인 템포, 서브 템포, 서브를 메인에 맞추는 배율, fold). 두 배/절반 박자로 잡힌 경우 접는다
+    (fold +1 이면 서브가 2배 빠른 박)"""
     tmain = precise_tempo(a22)
     tsub = precise_tempo(b22)
     if not all(np.isfinite(t) and t > 0 for t in (tmain, tsub)):
         raise ValueError("두 곡에서 박자를 찾을 수 없습니다.")
     ratio = tmain / max(tsub, 1e-6)
-    fold = 0                        # 두 배/절반 박자로 잡힌 경우 접기 (+1 이면 서브가 2배 빠른 박)
+    fold = 0
     while ratio > 1.414:
         ratio /= 2
         fold -= 1
     while ratio < 0.707:
         ratio *= 2
         fold += 1
+    return tmain, tsub, ratio, fold
 
-    if abs(ratio - 1) > 0.002:
-        from pedalboard import time_stretch
-        ys = np.asarray(time_stretch(ys.astype(np.float32), SR, stretch_factor=ratio)).reshape(-1)
 
-    # 박자 위치: 두 곡의 onset 세기를 '박 간격' 주기로 접어서(한 박 안의 리듬 모양) 위상을 맞춘다.
-    # librosa 박 위치는 실제 타격 지점과 어긋나는 경우가 많아 onset 패턴끼리 직접 비교한다.
-    # 서브가 2배 빠른 박이면 서브 박 간격(메인의 절반)으로 비교.
-    ys22 = librosa.resample(ys, orig_sr=SR, target_sr=22050)
-    hop, bins = 128, 60
+def _cmp_period(tmain, fold):
     period = 60.0 / tmain
-    cmp_period = period / (2 ** fold) if fold > 0 else period
+    return period / (2 ** fold) if fold > 0 else period
 
+
+def _beat_phase_offset(a22, ys22, cmp_period, hop=128, bins=60):
+    """박자 위치: 두 곡의 onset 세기를 '박 간격' 주기로 접어서(한 박 안의 리듬 모양) 위상을 맞춘다.
+    librosa 박 위치는 실제 타격 지점과 어긋나는 경우가 많아 onset 패턴끼리 직접 비교한다.
+    반환: out(t) = sub(t + offset) 의 offset (템포를 맞춘 서브 기준)"""
     def folded(y):
         e = librosa.onset.onset_strength(y=y, sr=22050, hop_length=hop)
         t = np.arange(len(e)) * hop / 22050
@@ -204,7 +202,59 @@ def align_different_song(ym, ys):
     if k > bins / 2:
         k -= bins
     # roll(fb, k) 가 fa 와 맞음 = 서브가 k 칸 만큼 일찍 나옴 → 그만큼 늦춘다
-    offset = -k / bins * cmp_period
+    return -k / bins * cmp_period
+
+
+def _key_diff_different_song(cm, cs):
+    """다른 노래는 화성 진행이 달라 평균 chroma 비교가 5·7반음(4도·5도) 관계 키와 헷갈린다.
+    각 곡의 키를 따로 찾아 그 차이를 쓴다 (나란한 장조/단조는 같은 키로 봄)."""
+    km, ks = duet.detect_key(cm), duet.detect_key(cs)
+    rel = lambda key: key["tonic"] if key["mode"] == "major" else (key["tonic"] + 3) % 12
+    return (rel(ks) - rel(km)) % 12, ks
+
+
+def beat_plan(a22, b22):
+    """
+    align_different_song 의 '설정값만' 버전 (브라우저 믹스용, 22050Hz 모노 입력, 오디오를 만들지 않음).
+    반환: (time_map 꺾은선 [[메인 시각, 서브 시각], ...], 키 차이 k, 정보)
+    """
+    tmain, tsub, ratio, fold = _tempo_ratio(a22, b22)
+    if abs(ratio - 1) <= 0.002:
+        ratio = 1.0
+        ys22 = b22
+    else:
+        # 재생 속도만 바꾼 것(음높이도 바뀜)이지만 onset 위치는 템포를 맞춘 서브와 같다
+        ys22 = librosa.resample(b22, orig_sr=22050, target_sr=22050 / ratio)
+    cmp_period = _cmp_period(tmain, fold)
+    offset = _beat_phase_offset(a22, ys22, cmp_period)
+    tt, oo = _track_offsets(a22, ys22, cmp_period, offset)
+    grid = np.arange(0, len(a22) / 22050 + 1.0, 0.5)
+    off_grid = np.interp(grid, tt, oo)
+    # out(t) = sub(ratio * (t + offset(t)))
+    knots = duet._time_knots(grid, ratio * (grid + off_grid))
+    cm = librosa.feature.chroma_cqt(y=a22, sr=22050, hop_length=duet.HOP)
+    cs = librosa.feature.chroma_cqt(y=b22, sr=22050, hop_length=duet.HOP)
+    k, ks = _key_diff_different_song(cm, cs)
+    return knots, k, {"fold": fold, "sub_key_detected": ks["name"],
+                      "offset_range_ms": round(float(np.ptp(oo)) * 1000),
+                      "tempo_main": round(tmain, 2), "tempo_sub": round(tsub, 2),
+                      "tempo_ratio": round(ratio, 5), "offset_sec": round(float(np.median(oo)), 3)}
+
+
+def align_different_song(ym, ys):
+    """다른 노래: 템포를 메인에 맞추고 박자 위치(한 마디 안)만 맞춘다"""
+    a22 = librosa.resample(ym, orig_sr=SR, target_sr=22050)
+    b22 = librosa.resample(ys, orig_sr=SR, target_sr=22050)
+    tmain, tsub, ratio, fold = _tempo_ratio(a22, b22)
+
+    if abs(ratio - 1) > 0.002:
+        from pedalboard import time_stretch
+        ys = np.asarray(time_stretch(ys.astype(np.float32), SR, stretch_factor=ratio)).reshape(-1)
+
+    # 박자 위치 (서브가 2배 빠른 박이면 서브 박 간격(메인의 절반)으로 비교)
+    ys22 = librosa.resample(ys, orig_sr=SR, target_sr=22050)
+    cmp_period = _cmp_period(tmain, fold)
+    offset = _beat_phase_offset(a22, ys22, cmp_period)
 
     # 구간별 미세 보정: 템포 추정 오차가 쌓이거나 곡 중간 템포가 조금 변해도 박이 맞도록
     tt, oo = _track_offsets(a22, ys22, cmp_period, offset)
@@ -216,11 +266,7 @@ def align_different_song(ym, ys):
         ys = duet.warp_piecewise(ys, grid, grid + off_grid, len(ym))
     offset = float(np.median(oo))
     cm, cs = duet._chroma(ym), duet._chroma(ys)
-    # 다른 노래는 화성 진행이 달라 평균 chroma 비교가 5·7반음(4도·5도) 관계 키와 헷갈린다.
-    # 각 곡의 키를 따로 찾아 그 차이를 쓴다 (나란한 장조/단조는 같은 키로 봄).
-    km, ks = duet.detect_key(cm), duet.detect_key(cs)
-    rel = lambda key: key["tonic"] if key["mode"] == "major" else (key["tonic"] + 3) % 12
-    k = (rel(ks) - rel(km)) % 12
+    k, ks = _key_diff_different_song(cm, cs)
     return ys, k, cm, {"align_mode": "beat", "fold": fold,
                        "sub_key_detected": ks["name"],
                        "offset_range_ms": round(float(np.ptp(oo)) * 1000),
