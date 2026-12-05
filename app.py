@@ -4,6 +4,7 @@ import uuid
 import time
 import copy
 import re
+import json
 from pathlib import Path
 from threading import Lock, Thread
 
@@ -54,8 +55,10 @@ STUDIO_DEFAULT = {
     "loud": False,         # 성량 맞춤 (2-1)
     "chorus": False,       # 코러스 메꾸기 (2-2)
     "harmony_gain": 0.35,  # 화음 트랙 볼륨 (3-3)
+    "key": "normal",       # DUET MIX 키 맞춤: normal(키 맞춤) / formant(목소리 톤 유지) / off(원키)
 }
 STUDIO_MODES = ("stereo", "sweep", "alternate", "follow")
+DUET_KEY_MODES = ("normal", "formant", "off")
 
 
 def client_ip():
@@ -462,52 +465,50 @@ def duet_metadata(main, sub, kind, duration):
             "duration": duration, "cover": main["cover"]}
 
 
-def duet_worker(code, main_url, sub_url, match_key=True):
+def duet_worker(code, main_url, sub_url):
+    """DUET MIX: 서버는 원곡 두 개를 받고 키/시간 차이 같은 설정값만 계산한다.
+    실제로 섞는 일(키 맞춤·시간 정렬·좌우 배치)은 각 브라우저가 실시간으로 한다 (static/studio.js)."""
     tag = uuid.uuid4().hex[:8]
+    prefix = f"duet_{tag}"
     room_dir = os.path.join(DATA_DIR, code)
     tmp_files = []
     try:
         set_duet_status(code, "메인 곡 다운로드 중")
-        main_path, main = download_track(main_url, room_dir, f"duetsrc_{tag}_main", attempts=3)
+        main_path, main = download_track(main_url, room_dir, f"{prefix}_main", attempts=3)
         tmp_files.append(main_path)
         if main["cover"]:
             tmp_files.append(main["cover"])
         set_duet_status(code, "서브 곡 다운로드 중")
-        sub_path, sub = download_track(sub_url, room_dir, f"duetsrc_{tag}_sub", artwork=False, attempts=3)
+        sub_path, sub = download_track(sub_url, room_dir, f"{prefix}_sub", artwork=False, attempts=3)
         tmp_files.append(sub_path)
 
-        set_duet_status(code, "믹스 대기 중")
-        with DUET_LOCK:
-            # 좌우음향 모드: 각 원곡 그대로 한쪽 귀에, 키가 낮은 곡만 높은 쪽 키로 맞춤
-            from duet import make_lr_duet
-            out_path = os.path.join(room_dir, f"duet_{tag}.mp3")
-            info = make_lr_duet(main_path, sub_path, out_path, match_key=match_key,
-                                progress=lambda m: set_duet_status(code, m))
-        print("DUET:", info)
+        set_duet_status(code, "키·시간 분석 중")
+        from duet import plan_lr_duet
+        plan = plan_lr_duet(main_path, sub_path, progress=lambda m: set_duet_status(code, m))
+        plan["title"] = f"{main['title']} × {sub['title']}"
+        plan["stems"] = {"main": os.path.basename(main_path), "sub": os.path.basename(sub_path)}
+        manifest_path = os.path.join(room_dir, f"{prefix}.duet")
+        with open(manifest_path, "w", encoding="utf-8") as f:
+            json.dump(plan, f, ensure_ascii=False)
+        tmp_files.append(manifest_path)
+        print("DUET:", {k: v for k, v in plan.items() if k != "time_map"})
 
-        if info.get("auto_different_song"):
-            key_msg_prefix = "같은 노래가 아니라서 박자만 맞춤, "
+        prefix_msg = "같은 노래가 아니라서 박자만 맞춤, " if plan["align"].get("auto_different_song") else ""
+        if plan["pitch_shift"]:
+            who = "메인" if plan["lower"] == "main" else "서브"
+            key_msg = f"{prefix_msg}키 맞춤 시 {who} 곡 +{plan['pitch_shift']}반음"
         else:
-            key_msg_prefix = ""
-        if info["pitch_shift"]:
-            who = "메인" if info["lower"] == "main" else "서브"
-            key_msg = f"{key_msg_prefix}{who} 곡 +{info['pitch_shift']}반음 키 맞춤"
-        elif not match_key:
-            key_msg = f"{key_msg_prefix}키 맞춤 끔 (원키 그대로)"
-        else:
-            key_msg = f"{key_msg_prefix}키 동일"
+            key_msg = f"{prefix_msg}키 동일"
+        stems = {os.path.basename(main_path): main_path, os.path.basename(sub_path): sub_path}
 
         def fn(room):
             room["loading_count"] = max(0, room["loading_count"] - 1)
-            room["duet_status"] = (
-                f"완료: {key_msg} ({info['main_key']} / {info['sub_key']})"
-            )
-            kind = "듀엣 믹스 · 키 맞춤" if match_key else "듀엣 믹스 · 원키"
-            meta = duet_metadata(main, sub, kind, info["duration_sec"])
-            return append_track(room, out_path, meta)
+            room["stems"] = {**room.get("stems", {}), **stems}
+            room["duet_status"] = f"완료: {key_msg} ({plan['main_key']} / {plan['sub_key']})"
+            meta = duet_metadata(main, sub, "듀엣 믹스", plan["duration"])
+            return append_track(room, manifest_path, meta)
         mutate_room(code, fn)
-        if main["cover"]:
-            tmp_files.remove(main["cover"])
+        tmp_files.clear()      # 원곡 두 개가 곧 재생용 파일이라 지우지 않는다
     except Exception as e:
         print("DUET ERROR:", repr(e))
         def fn(room):
@@ -593,6 +594,8 @@ def _clean_studio_settings(data, cur):
     out = dict(cur)
     if data.get("mode") in STUDIO_MODES:
         out["mode"] = data["mode"]
+    if data.get("key") in DUET_KEY_MODES:
+        out["key"] = data["key"]
     for key, lo, hi in (("pan", 0.0, 1.0), ("sweep", 4.0, 60.0),
                         ("other_gain", 0.0, 1.0), ("harmony_gain", 0.0, 1.0)):
         if key in data:
@@ -829,7 +832,6 @@ def api_duet(code):
     data = request.json or {}
     main_url = (data.get("main_url") or "").strip()
     sub_url = (data.get("sub_url") or "").strip()
-    match_key = bool(data.get("match_key", True))
     if not main_url or not sub_url:
         return jsonify({"error": "메인/서브 URL을 모두 입력하세요"}), 400
 
@@ -838,7 +840,7 @@ def api_duet(code):
 
     change_loading(code, +1)
     set_duet_status(code, "시작")
-    run_async(duet_worker, code, main_url, sub_url, match_key)
+    run_async(duet_worker, code, main_url, sub_url)
     return jsonify({"ok": True})
 
 
