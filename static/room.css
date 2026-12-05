@@ -111,6 +111,38 @@ body {
     border-radius: 9999px;
 }
 
+/* 눌러서 복사하는 방 코드 */
+button.room-code-pill {
+    border: 1px solid transparent;
+    font-family: inherit;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 92px;
+    justify-content: center;
+    transition: border-color .15s, color .15s;
+}
+button.room-code-pill:hover,
+button.room-code-pill:focus-visible {
+    border-color: var(--text-secondary);
+    color: var(--text-primary, #fff);
+    outline: none;
+}
+button.room-code-pill.copied {
+    border-color: #1db954;
+    color: #1db954;
+    letter-spacing: 0;
+}
+.room-code-icon {
+    font-size: 13px;
+    letter-spacing: 0;
+    opacity: .8;
+}
+button.room-code-pill.copied .room-code-icon {
+    display: none;
+}
+
 .badge {
     padding: 4px 10px;
     border-radius: 9999px;

@@ -514,7 +514,8 @@ async function refreshState() {
         const response = await fetch("/api/state/" + ROOM_CODE,
                                      {cache: "no-store", headers: {"X-Client-Id": CLIENT_ID}});
         if (response.status === 404) {
-            closeSession("호스트가 세션을 종료해서 방이 사라졌어요.");
+            const info = await response.json().catch(() => ({}));
+            closeSession(info.message || "호스트가 세션을 종료해서 방이 사라졌어요.");
             return;
         }
         if (response.status === 409) {
@@ -647,3 +648,42 @@ muteBtn.onclick = () => {
 
 poll();
 requestAnimationFrame(uiLoop);
+
+// === 방 코드 복사 ===
+// 상단 방 코드를 누르면 클립보드로 복사. http(같은 공유기 주소 등)에서는 clipboard API 가 막혀 있어 예비 방법 사용
+(() => {
+    const btn = document.getElementById("roomCodeBtn");
+    if (!btn) return;
+    const label = btn.querySelector(".room-code-text");
+    let timer = null;
+    async function copyText(text) {
+        try {
+            await navigator.clipboard.writeText(text);
+            return true;
+        } catch (e) {
+            const ta = document.createElement("textarea");
+            ta.value = text;
+            ta.setAttribute("readonly", "");
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            let ok = false;
+            try { ok = document.execCommand("copy"); } catch (e2) {}
+            ta.remove();
+            return ok;
+        }
+    }
+    btn.addEventListener("click", async () => {
+        const ok = await copyText(ROOM_CODE);
+        btn.classList.toggle("copied", ok);
+        label.textContent = ok ? "복사됨!" : ROOM_CODE;
+        btn.title = ok ? "방 코드를 복사했어요" : "복사하지 못했어요. 코드를 길게 눌러 직접 복사해 주세요";
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+            label.textContent = ROOM_CODE;
+            btn.classList.remove("copied");
+            btn.title = "눌러서 방 코드 복사";
+        }, 1500);
+    });
+})();

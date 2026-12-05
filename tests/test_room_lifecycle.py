@@ -64,6 +64,63 @@ class RoomLifecycleTest(unittest.TestCase):
         self.assertNotIn(self.code, music.ROOMS)
         self.assertTrue(self.wait_gone(self.room_dir))
 
+    # ---- 30분 동안 노래를 틀지 않으면 방 삭제 ----
+    def test_room_with_open_host_page_expires_after_idle_limit(self):
+        """호스트 탭이 열려 있어(상태 요청 계속) 방이 남는 경우도, 노래를 안 틀면 지운다"""
+        guest = client("10.0.0.2")
+        guest.post("/join", data={"code": self.code})
+        self.poll(self.host, "h")
+        music.ROOMS[self.code]["last_active"] = time.time() - music.IDLE_LIMIT + 60
+        self.assertEqual(music.sweep_rooms(), [])                 # 아직 29분
+        music.ROOMS[self.code]["last_active"] = time.time() - music.IDLE_LIMIT - 1
+        self.poll(self.host, "h")                                 # 호스트가 보고 있어도
+        self.assertEqual(music.sweep_rooms(), [self.code])
+        self.assertTrue(self.wait_gone(self.room_dir))
+        r = self.poll(guest, "g")
+        self.assertEqual(r.status_code, 404)
+        self.assertEqual(r.get_json()["reason"], "idle")
+        self.assertIn("30분 동안 노래를 틀지 않아", r.get_json()["message"])
+        page = guest.get(f"/room/{self.code}")
+        self.assertIn("notice=idle", page.location)
+        self.assertIn("30분 동안 노래를 틀지 않아", guest.get(page.location).get_data(as_text=True))
+        late = client("10.0.0.3").post("/join", data={"code": self.code})   # 닫힌 뒤 코드로 들어오면
+        self.assertIn("30분 동안 노래를 틀지 않아", late.get_data(as_text=True))
+
+    def test_playing_or_downloading_keeps_room_alive(self):
+        room = music.ROOMS[self.code]
+        old = time.time() - music.IDLE_LIMIT - 100
+        room.update(last_active=old, is_playing=True)
+        self.assertEqual(music.sweep_rooms(), [])                 # 재생 중이면 시각이 갱신된다
+        self.assertGreater(room["last_active"], old)
+        room.update(last_active=old, is_playing=False, loading_count=1)
+        self.assertEqual(music.sweep_rooms(), [])                 # 곡을 받는 중(듀엣 분석 포함)도 활동
+        room.update(last_active=old, loading_count=0)
+        self.assertEqual(music.sweep_rooms(), [self.code])        # 멈춘 채로 30분이 지나면 삭제
+
+    def test_playing_resets_idle_timer(self):
+        music.ROOMS[self.code]["last_active"] = time.time() - music.IDLE_LIMIT - 1
+        track = self.room_dir / "track.mp3"
+        music.mutate_room(self.code, lambda room: music.append_track(
+            room, str(track), {"title": "t", "artist": "a", "duration": 1, "cover": None}))
+        self.host.post(f"/api/set_state/{self.code}", json={"is_playing": True, "position": 0})
+        self.assertTrue(music.ROOMS[self.code]["is_playing"])
+        self.assertEqual(music.sweep_rooms(), [])
+
+    # ---- 방 코드 붙여넣기 ----
+    def test_join_accepts_pasted_code_text(self):
+        for i, pasted in enumerate([f"  {self.code.lower()} ", f"방 코드: {self.code}",
+                                    f"https://example.com/room/{self.code}\n"]):
+            guest = client(f"10.0.1.{i}")
+            r = guest.post("/join", data={"code": pasted})
+            self.assertEqual(r.status_code, 302, pasted)
+            self.assertTrue(r.location.endswith(f"/room/{self.code}"), pasted)
+        self.assertEqual(music.parse_room_code("없는 코드"), "없는 코드")
+
+    def test_room_code_is_a_copy_button(self):
+        html = self.host.get(f"/room/{self.code}").get_data(as_text=True)
+        self.assertIn('id="roomCodeBtn"', html)
+        self.assertIn(f'aria-label="방 코드 {self.code} 복사"', html)
+
     def test_polling_host_keeps_room_and_guest_polling_does_not(self):
         guest = client("10.0.0.2")
         guest.post("/join", data={"code": self.code})

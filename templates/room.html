@@ -22,7 +22,8 @@
             <span class="top-bar-title">hajiMusicShareV3</span>
         </div>
         <div class="top-bar-right">
-            <span class="room-code-pill">{{code}}</span>
+            <button id="roomCodeBtn" type="button" class="room-code-pill" title="눌러서 방 코드 복사"
+                    aria-label="방 코드 {{code}} 복사"><span class="room-code-text">{{code}}</span><span class="room-code-icon" aria-hidden="true">⧉</span></button>
             <span class="badge {% if role == 'host' %}badge-host{% else %}badge-guest{% endif %}">
                 {% if role == "host" %}HOST{% else %}GUEST{% endif %}
             </span>

@@ -3,6 +3,7 @@ import shutil
 import uuid
 import time
 import copy
+import re
 import json
 from pathlib import Path
 from threading import Lock, Thread
@@ -37,6 +38,10 @@ ONE_PAGE_PER_IP = os.environ.get("MUSICSHARE_ONE_PAGE_PER_IP", "1") != "0"
 PAGE_TTL = 15.0       # 이 시간 동안 상태 요청이 없으면 그 페이지는 닫힌 것으로 본다
 HOST_GRACE = 30.0     # 호스트 페이지가 이 시간 동안 없으면 방과 파일을 지운다 (새로고침 여유)
 ORPHAN_AGE = 60.0     # 방이 없는 data 폴더는 이 시간이 지나면 지운다
+# 이 시간 동안 노래를 틀지 않으면(재생도, 곡 받는 중도 아니면) 방과 파일을 지운다.
+# 호스트가 '세션 종료' 없이 탭을 열어 둔 채 떠나도 방이 계속 남지 않게.
+IDLE_LIMIT = float(os.environ.get("MUSICSHARE_IDLE_MINUTES", "30")) * 60
+ENDED_REASONS = {}    # 지운 방 코드 -> (이유, 시각). 열려 있던 화면에 왜 닫혔는지 알려 주는 용도
 PAGES = {}            # ip -> {"client": 탭 ID 또는 None(입장 직후 예약), "room": 코드, "seen": 시각}
 DUET_LOCK = Lock()   # 듀엣 믹스는 GPU를 많이 써서 한 번에 하나씩
 
@@ -85,10 +90,15 @@ def _remove_dir_later(path, delays=(0, 3, 10, 30)):
     Thread(target=work, daemon=True).start()
 
 
-def delete_room(code):
-    """방과 그 방의 모든 파일을 지운다 (호스트 종료·호스트 부재)."""
+def delete_room(code, reason="ended"):
+    """방과 그 방의 모든 파일을 지운다 (호스트 종료·호스트 부재·오래 재생 없음)."""
     with ROOM_LOCK:
         room = ROOMS.pop(code, None)
+        if room is not None:
+            now = time.time()
+            ENDED_REASONS[code] = (reason, now)
+            for old in [c for c, (_, t) in ENDED_REASONS.items() if now - t > 3600]:
+                del ENDED_REASONS[old]
         for ip in [ip for ip, page in PAGES.items() if page["room"] == code]:
             del PAGES[ip]
     _remove_dir_later(os.path.join(DATA_DIR, code))
@@ -96,16 +106,25 @@ def delete_room(code):
 
 
 def sweep_rooms(now=None):
-    """호스트가 떠난 방, 닫힌 페이지, 방이 없는 data 폴더 정리."""
+    """호스트가 떠난 방, 오래 노래를 틀지 않은 방, 닫힌 페이지, 방이 없는 data 폴더 정리."""
     now = now or time.time()
     with ROOM_LOCK:
+        for r in ROOMS.values():
+            if r.get("is_playing") or r.get("loading_count", 0) > 0:
+                r["last_active"] = now
         expired = [c for c, r in ROOMS.items() if now - r.get("host_seen", now) > HOST_GRACE]
+        idle = [c for c, r in ROOMS.items()
+                if c not in expired and now - r.get("last_active", now) > IDLE_LIMIT]
         for ip in [ip for ip, page in PAGES.items() if not _page_active(page, now)]:
             del PAGES[ip]
-        live = set(ROOMS) - set(expired)
+        live = set(ROOMS) - set(expired) - set(idle)
     for code in expired:
         print("ROOM EXPIRED (host left):", code)
         delete_room(code)
+    for code in idle:
+        print(f"ROOM EXPIRED (no music for {IDLE_LIMIT / 60:g} min):", code)
+        delete_room(code, reason="idle")
+    expired = expired + idle
     if os.path.isdir(DATA_DIR):
         for name in os.listdir(DATA_DIR):
             path = os.path.join(DATA_DIR, name)
@@ -203,6 +222,7 @@ def create_room(host_ip=None):
             "studio": dict(STUDIO_DEFAULT),
             "host_ip": host_ip,
             "host_seen": time.time(),          # 호스트 페이지가 마지막으로 상태를 받은 시각
+            "last_active": time.time(),        # 마지막으로 노래를 틀거나 곡을 받던 시각 (IDLE_LIMIT)
         }
         if host_ip is not None:
             # 첫 상태 요청 전까지 이 IP 의 페이지 자리를 예약 (그사이 다른 탭이 못 끼어들게)
@@ -242,6 +262,8 @@ def _apply(room, **kwargs):
         room["version"] += 1
 
     room["last_update"] = now
+    if room.get("is_playing"):
+        room["last_active"] = now
 
 
 def update_room(code, **kwargs):
@@ -599,13 +621,35 @@ MSG_OTHER_PAGE = "이 IP에서 이미 열려 있는 방 페이지가 있어요. 
 MSG_ALREADY_HOSTING = "이 IP로 만든 방이 아직 남아 있어요. 그 방에서 '세션 종료'를 누르거나, 호스트 페이지를 닫고 30초 뒤에 다시 시도해 주세요."
 
 
+def idle_message():
+    return f"{IDLE_LIMIT / 60:g}분 동안 노래를 틀지 않아 방이 닫혔어요."
+
+
+def ended_notice(code):
+    reason = ENDED_REASONS.get(code, ("ended",))[0]
+    return "idle" if reason == "idle" else "ended"
+
+
+ROOM_CODE_RE = re.compile(r"(?<![0-9A-F])[0-9A-F]{6}(?![0-9A-F])")
+
+
+def parse_room_code(text):
+    """붙여 넣은 글에서 방 코드(16진수 6자리)만 뽑는다.
+    '  ab12cd ', '방 코드: AB12CD', 'https://.../room/AB12CD' 모두 AB12CD."""
+    text = (text or "").upper()
+    m = ROOM_CODE_RE.findall(text)
+    return m[-1] if m else text.strip()
+
+
 def landing_error(message, status=409, code=""):
     return render_template("landing.html", join_error=message, entered_code=code), status
 
 
 @app.route("/")
 def landing():
-    return render_template("landing.html", join_error=NOTICES.get(request.args.get("notice")))
+    notice = request.args.get("notice")
+    message = idle_message() if notice == "idle" else NOTICES.get(notice)
+    return render_template("landing.html", join_error=message)
 
 
 @app.route("/host")
@@ -630,9 +674,13 @@ def host():
 
 @app.route("/join", methods=["POST"])
 def join():
-    code = request.form.get("code", "").upper().strip()
+    code = parse_room_code(request.form.get("code", ""))
     if not get_room(code):
-        return render_template("landing.html", join_error="방 코드를 다시 확인해 주세요.", entered_code=code), 404
+        if code in ENDED_REASONS:
+            message = idle_message() if ENDED_REASONS[code][0] == "idle" else NOTICES["ended"]
+        else:
+            message = "방 코드를 다시 확인해 주세요."
+        return render_template("landing.html", join_error=message, entered_code=code), 404
     ip, now = client_ip(), time.time()
     if ONE_PAGE_PER_IP:
         with ROOM_LOCK:
@@ -653,7 +701,7 @@ def join():
 @app.route("/room/<code>")
 def room_page(code):
     if not get_room(code):
-        return redirect(url_for("landing", notice="ended"))
+        return redirect(url_for("landing", notice=ended_notice(code)))
     if ONE_PAGE_PER_IP:
         ip, now = client_ip(), time.time()
         with ROOM_LOCK:
@@ -707,7 +755,9 @@ def api_state(code):
     with ROOM_LOCK:
         live = ROOMS.get(code)
         if not live:
-            return jsonify({"error": "no room", "ended": True}), 404
+            reason = ENDED_REASONS.get(code, ("ended",))[0]
+            message = idle_message() if reason == "idle" else "호스트가 세션을 종료해서 방이 사라졌어요."
+            return jsonify({"error": "no room", "ended": True, "reason": reason, "message": message}), 404
         page = PAGES.get(ip)
         if (ONE_PAGE_PER_IP and client and _page_active(page, now)
                 and page["client"] not in (client, None)):
