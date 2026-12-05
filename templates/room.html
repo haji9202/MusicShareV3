@@ -171,6 +171,8 @@
     const ROOM_CODE = {{ code|tojson }};
     const ROLE = {{ role|tojson }};
 </script>
+<!-- Signalsmith Stretch (MIT, static/vendor/SignalsmithStretch.LICENSE.txt): 브라우저 키 맞춤·시간 맞춤 -->
+<script src="{{ url_for('static', filename='vendor/SignalsmithStretch.js') }}"></script>
 <script src="{{ url_for('static', filename='studio.js') }}"></script>
 <script src="{{ url_for('static', filename='room.js') }}"></script>
 

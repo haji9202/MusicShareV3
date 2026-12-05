@@ -120,27 +120,57 @@ class RoomIntegrationTest(unittest.TestCase):
         self.assertFalse(self.state()["is_playing"])
         self.assertIsNone(self.state()["current_file"])
 
-    def test_both_duet_buttons_publish_identifiable_tracks(self):
+    def test_duet_mix_publishes_browser_mix_manifest_and_sources(self):
+        """DUET MIX 는 서버에서 섞지 않고 원곡 두 개 + 설정 파일(.duet)을 올린다"""
         def source(url, directory, name, **options):
             path = Path(directory) / (name + ".mp3")
-            path.touch()
+            path.write_bytes(b"ID3" + url.encode())
             return str(path), {"title": url, "artist": "테스트", "duration": 16, "cover": None}
 
-        def mix(main, sub, output, *, match_key, progress):
-            Path(output).touch()
-            return {"duration_sec": 16, "pitch_shift": 3 if match_key else 0,
-                    "main_key": "C major", "sub_key": "D# major", "lower": "main"}
+        def plan(main, sub, *, progress):
+            return {"version": 1, "kind": "lr", "duration": 16.0, "main_key": "C major",
+                    "sub_key": "D# major", "lower": "main", "pitch_shift": 3,
+                    "time_map": [[0.0, 1.5], [16.0, 17.5]], "gain": {"main": 1.0, "sub": 1.2},
+                    "align": {"align_mode": "linear"}}
 
-        with patch.object(music, "download_track", source), patch("duet.make_lr_duet", mix), \
-                patch.object(music, "run_async", lambda fn, *args: fn(*args)):
-            for match_key in (True, False):
-                result = self.host.post(f"/api/duet/{self.code}", json={
-                    "main_url": "Main", "sub_url": "Cover", "match_key": match_key,
-                })
-                self.assertEqual(result.status_code, 200)
+        with patch.object(music, "download_track", source), patch("duet.plan_lr_duet", plan),                 patch("duet.make_lr_duet", side_effect=AssertionError("서버 믹스 금지")),                 patch.object(music, "run_async", lambda fn, *args: fn(*args)):
+            result = self.host.post(f"/api/duet/{self.code}", json={"main_url": "Main", "sub_url": "Cover"})
+            self.assertEqual(result.status_code, 200)
         state = self.state()
-        main, raw = (state["track_meta"][p] for p in state["playlist"])
-        self.assertEqual(main["title"], "Main × Cover")
-        self.assertIn("키 맞춤", main["artist"])
-        self.assertIn("원키", raw["artist"])
         self.assertFalse(state["is_loading"])
+        [name] = state["playlist"]
+        self.assertTrue(name.endswith(".duet"))
+        meta = state["track_meta"][name]
+        self.assertEqual(meta["title"], "Main × Cover")
+        self.assertIn("듀엣 믹스", meta["artist"])
+        self.assertIn("+3반음", state["duet_status"])
+
+        r = self.guest.get(f"/api/duet_manifest/{self.code}?file={name}")
+        manifest = r.get_json()
+        r.close()
+        self.assertEqual(manifest["kind"], "lr")
+        self.assertEqual(manifest["time_map"], [[0.0, 1.5], [16.0, 17.5]])
+        # 게스트도 원곡 두 개를 받을 수 있다 (각 브라우저가 직접 섞음)
+        for key, url in (("main", b"Main"), ("sub", b"Cover")):
+            r = self.guest.get(f"/stream/{self.code}?file={manifest['stems'][key]}")
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.data, b"ID3" + url)
+            r.close()
+        # 설정 파일 자체는 오디오로 스트리밍하지 않는다
+        self.assertEqual(self.guest.get(f"/stream/{self.code}?file={name}").status_code, 404)
+
+        # 곡을 지우면 원곡 두 개도 같이 정리된다
+        with patch.object(music, "remove_files_later") as remove:
+            self.host.post(f"/api/remove_from_playlist/{self.code}", json={"path": name, "delete_file": True})
+        removed = {os.path.basename(p) for p in remove.call_args[0][0]}
+        self.assertEqual(removed, {name, *manifest["stems"].values()})
+        self.assertEqual(self.guest.get(f"/stream/{self.code}?file={manifest['stems']['sub']}").status_code, 404)
+
+    def test_duet_key_mode_is_a_shared_live_setting(self):
+        url = f"/api/studio_settings/{self.code}"
+        self.assertEqual(self.state()["studio"]["key"], "normal")
+        self.assertEqual(self.guest.post(url, json={"key": "off"}).status_code, 403)
+        self.host.post(url, json={"key": "formant"})
+        self.assertEqual(self.state()["studio"]["key"], "formant")
+        self.host.post(url, json={"key": "엉뚱한 값"})
+        self.assertEqual(self.state()["studio"]["key"], "formant")

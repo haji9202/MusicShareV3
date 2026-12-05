@@ -22,9 +22,8 @@
         </div>
         <label class="studio-check"><input id="studioHarmony" type="checkbox" checked> 화음 트랙 만들기</label>
         <div class="duet-actions">
-            <button id="studioBtn" class="btn-load">스튜디오 듀엣 만들기</button>
-            <button id="duetBtn" class="btn-pill btn-pill-off">MP3 · 키 맞춤</button>
-            <button id="duetRawBtn" class="btn-pill btn-pill-off">MP3 · 원키</button>
+            <button id="duetBtn" class="btn-load" title="원곡 두 개를 각 브라우저에서 실시간으로 섞습니다 (서버 부담 적음)">DUET MIX 만들기</button>
+            <button id="studioBtn" class="btn-pill btn-pill-off" title="보컬 분리가 필요한 고급 기능. 서버에서 한 번 분석해 게스트와 공유합니다 (시간이 걸림)">스튜디오 듀엣 (보컬 분석)</button>
         </div>
         <p id="duetStatus" class="duet-status" role="status"></p>
     </fieldset>
@@ -35,8 +34,15 @@
                 <select id="studioMode">
                     <option value="stereo">좌우 고정</option>
                     <option value="sweep">좌우 넘기기</option>
-                    <option value="alternate">소절마다 번갈아</option>
-                    <option value="follow">높은 목소리 메인</option>
+                    <option value="alternate">소절마다 번갈아 (스튜디오)</option>
+                    <option value="follow">높은 목소리 메인 (스튜디오)</option>
+                </select>
+            </label>
+            <label>DUET MIX 키
+                <select id="duetKey">
+                    <option value="normal">키 맞춤</option>
+                    <option value="formant">키 맞춤 · 목소리 톤 유지</option>
+                    <option value="off">원키</option>
                 </select>
             </label>
             <button id="studioSwap" class="btn-pill btn-pill-off studio-swap" aria-pressed="false">좌우 바꾸기 ⇄</button>
@@ -48,8 +54,9 @@
             <label>화음 음량<input id="studioHarm" type="range" min="0" max="1" step="0.05" value="0.35"></label>
         </div>
         <div class="duet-actions">
-            <label class="studio-check"><input id="studioLoud" type="checkbox"> 성량 맞춤</label>
-            <label class="studio-check"><input id="studioChorus" type="checkbox"> 코러스 메꾸기</label>
+            <label class="studio-check"><input id="studioLoud" type="checkbox"> 성량 맞춤 (스튜디오)</label>
+            <label class="studio-check"><input id="studioChorus" type="checkbox"> 코러스 메꾸기 (스튜디오)</label>
+            <button id="duetExportBtn" class="btn-pill btn-pill-off" title="재생 중인 DUET MIX 를 지금 설정 그대로 브라우저에서 WAV 파일로 만듭니다">DUET MIX 파일로 저장</button>
         </div>
     </fieldset>
 </section>

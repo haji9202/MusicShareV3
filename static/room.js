@@ -338,6 +338,13 @@ function loadBuffer(path) {
     return bufferCache.get(path);
 }
 
+// 캐시에서 뺀 곡의 키 맞춤 노드(원곡 사본을 들고 있음)도 정리
+function dropCached(path) {
+    const pending = bufferCache.get(path);
+    bufferCache.delete(path);
+    pending?.then(track => track?.dispose?.()).catch(() => {});
+}
+
 function stopCurrentSource() {
     if (currentSource) {
         currentSource.onended = null;
@@ -350,10 +357,13 @@ function stopCurrentSource() {
 
 function startSource(offset) {
     stopCurrentSource();
-    startOffset = offset;
-    startTime = audioCtx.currentTime;
+    // DUET MIX(브라우저 믹스)는 키 맞춤 노드 지연 보정을 위해 조금 앞서 예약한다.
+    // 그만큼 앞 위치부터 시작해 호스트/게스트 타임라인은 그대로 유지
+    const lead = currentBuffer.startLead || 0;
+    startOffset = offset + lead;
+    startTime = audioCtx.currentTime + lead;
     if (currentBuffer.isDuet) {
-        currentSource = Studio.start(currentBuffer, startTime, offset);
+        currentSource = Studio.start(currentBuffer, startTime, startOffset);
     } else {
         currentSource = audioCtx.createBufferSource();
         currentSource.buffer = currentBuffer;
@@ -384,14 +394,14 @@ async function syncPlayer(state, receivedAt, version) {
         stopCurrentSource();
         currentPath = currentBuffer = null;
         startOffset = 0;
-        bufferCache.clear();
+        for (const cached of [...bufferCache.keys()]) dropCached(cached);
         return;
     }
     if (!audioCtx || audioCtx.state !== "running") return;
 
     const next = state.playlist[state.playlist.indexOf(path) + 1];
     for (const cached of bufferCache.keys()) {
-        if (cached !== path && cached !== next) bufferCache.delete(cached);
+        if (cached !== path && cached !== next) dropCached(cached);
     }
     const buffer = await loadBuffer(path);
     if (version !== readVersion || changingPlayback) return;
