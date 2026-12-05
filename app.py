@@ -1,4 +1,5 @@
 import os
+import json
 import shutil
 import uuid
 import time
@@ -714,6 +715,156 @@ def room_page(code):
             return landing_error(MSG_OTHER_PAGE)
     role = "host" if is_host(code) else "guest"
     return render_template("room.html", code=code, role=role)
+
+
+# ============================
+# 피드백
+# ============================
+# 방 정리(sweep)가 data/ 를 지우므로 피드백은 별도 폴더에 둔다.
+FEEDBACK_DIR = os.path.join(BASE_DIR, "feedback")
+FEEDBACK_FILE = os.path.join(FEEDBACK_DIR, "feedback.jsonl")
+FEEDBACK_LOCK = Lock()
+FEEDBACK_TYPES = {"bug": "버그", "idea": "기능 제안", "sound": "음질·싱크", "other": "기타"}
+FEEDBACK_STATUS = {"new": "새 피드백", "done": "처리함"}
+FEEDBACK_MAX_LEN = 2000
+FEEDBACK_LIMIT = 5          # IP 당 FEEDBACK_WINDOW 초에 최대 개수 (도배 방지)
+FEEDBACK_WINDOW = 600
+FEEDBACK_RECENT = {}        # ip -> [보낸 시각...]
+
+
+def _ip_hash(ip):
+    """IP 를 그대로 저장하지 않고, 같은 사람인지 구분할 정도의 지문만 남긴다."""
+    import hashlib
+    return hashlib.sha256((app.secret_key + "|" + ip).encode()).hexdigest()[:12]
+
+
+def _read_feedback():
+    if not os.path.exists(FEEDBACK_FILE):
+        return []
+    items = []
+    with open(FEEDBACK_FILE, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                try:
+                    items.append(json.loads(line))
+                except ValueError:
+                    pass
+    return items
+
+
+def _write_feedback(items):
+    os.makedirs(FEEDBACK_DIR, exist_ok=True)
+    tmp = FEEDBACK_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        for it in items:
+            f.write(json.dumps(it, ensure_ascii=False) + "\n")
+    os.replace(tmp, FEEDBACK_FILE)
+
+
+@app.route("/api/feedback", methods=["POST"])
+def api_feedback():
+    data = request.get_json(silent=True) or {}
+    message = str(data.get("message") or "").strip()
+    if not message:
+        return jsonify({"error": "내용을 적어 주세요."}), 400
+    if len(message) > FEEDBACK_MAX_LEN:
+        return jsonify({"error": f"{FEEDBACK_MAX_LEN}자 이하로 적어 주세요."}), 400
+    kind = data.get("type") if data.get("type") in FEEDBACK_TYPES else "other"
+    contact = str(data.get("contact") or "").strip()[:100]
+
+    ip, now = client_ip(), time.time()
+    with FEEDBACK_LOCK:
+        recent = [t for t in FEEDBACK_RECENT.get(ip, []) if now - t < FEEDBACK_WINDOW]
+        if len(recent) >= FEEDBACK_LIMIT:
+            return jsonify({"error": "잠시 후 다시 보내 주세요. (10분에 5개까지)"}), 429
+        recent.append(now)
+        FEEDBACK_RECENT[ip] = recent
+
+        code = str(data.get("room") or "")[:6].upper()
+        item = {
+            "id": uuid.uuid4().hex[:10],
+            "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)),
+            "type": kind,
+            "status": "new",
+            "message": message,
+            "contact": contact,
+            "room": code,
+            "role": "host" if code and is_host(code) else ("guest" if code else ""),
+            "page": str(data.get("page") or "")[:200],
+            "user_agent": request.headers.get("User-Agent", "")[:200],
+            "sender": _ip_hash(ip),
+        }
+        os.makedirs(FEEDBACK_DIR, exist_ok=True)
+        with open(FEEDBACK_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(item, ensure_ascii=False) + "\n")
+    return jsonify({"ok": True, "id": item["id"]})
+
+
+def _admin_ok():
+    token = os.environ.get("MUSICSHARE_ADMIN_TOKEN")
+    given = request.args.get("token") or request.headers.get("X-Admin-Token") or ""
+    import hmac
+    return bool(token) and hmac.compare_digest(token, given)
+
+
+@app.route("/admin/feedback")
+def admin_feedback():
+    """피드백 모아보기 (MUSICSHARE_ADMIN_TOKEN 이 있어야 열림)"""
+    if not _admin_ok():
+        return "not found", 404
+    with FEEDBACK_LOCK:
+        items = _read_feedback()
+    kind = request.args.get("type", "")
+    status = request.args.get("status", "")
+    counts = {k: sum(1 for it in items if it["type"] == k) for k in FEEDBACK_TYPES}
+    new_count = sum(1 for it in items if it.get("status") == "new")
+    shown = [it for it in reversed(items)
+             if (not kind or it["type"] == kind) and (not status or it.get("status") == status)]
+    return render_template("admin_feedback.html", items=shown, total=len(items), counts=counts,
+                           new_count=new_count, types=FEEDBACK_TYPES, statuses=FEEDBACK_STATUS,
+                           kind=kind, status=status, token=request.args.get("token", ""))
+
+
+@app.route("/admin/feedback/<fid>/status", methods=["POST"])
+def admin_feedback_status(fid):
+    if not _admin_ok():
+        return "not found", 404
+    new = request.form.get("status") or (request.get_json(silent=True) or {}).get("status")
+    if new not in FEEDBACK_STATUS:
+        return jsonify({"error": "bad status"}), 400
+    with FEEDBACK_LOCK:
+        items = _read_feedback()
+        for it in items:
+            if it["id"] == fid:
+                it["status"] = new
+                break
+        else:
+            return jsonify({"error": "not found"}), 404
+        _write_feedback(items)
+    if request.form:
+        return redirect(url_for("admin_feedback", token=request.args.get("token", ""),
+                                type=request.args.get("type", ""), status=request.args.get("filter", "")))
+    return jsonify({"ok": True})
+
+
+@app.route("/admin/feedback.csv")
+def admin_feedback_csv():
+    if not _admin_ok():
+        return "not found", 404
+    import csv, io
+    with FEEDBACK_LOCK:
+        items = _read_feedback()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["시간", "종류", "상태", "내용", "연락처", "방", "역할", "페이지", "보낸 사람(지문)", "브라우저"])
+    for it in items:
+        w.writerow([it["time"], FEEDBACK_TYPES.get(it["type"], it["type"]),
+                    FEEDBACK_STATUS.get(it.get("status"), it.get("status")), it["message"], it["contact"],
+                    it["room"], it["role"], it["page"], it["sender"], it["user_agent"]])
+    # 엑셀에서 한글이 깨지지 않게 BOM
+    return app.response_class("\ufeff" + buf.getvalue(), mimetype="text/csv",
+                              headers={"Content-Disposition": "attachment; filename=feedback.csv"})
 
 
 @app.route("/api/end/<code>", methods=["POST"])

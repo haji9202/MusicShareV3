@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>hajiMusicShareV3 — Room {{code}}</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='room.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='feedback.css') }}">
 </head>
 <body>
 
@@ -27,6 +28,7 @@
             <span class="badge {% if role == 'host' %}badge-host{% else %}badge-guest{% endif %}">
                 {% if role == "host" %}HOST{% else %}GUEST{% endif %}
             </span>
+            <button type="button" class="btn-feedback" data-feedback>피드백</button>
             <button id="endSessionBtn" type="button" class="btn-end-session"
                     title="{% if role == 'host' %}방을 끝내고 모든 곡을 지웁니다{% else %}이 방에서 나갑니다{% endif %}">
                 {% if role == "host" %}세션 종료{% else %}나가기{% endif %}
@@ -176,6 +178,7 @@
 <script src="{{ url_for('static', filename='vendor/SignalsmithStretch.js') }}"></script>
 <script src="{{ url_for('static', filename='studio.js') }}"></script>
 <script src="{{ url_for('static', filename='room.js') }}"></script>
+<script src="{{ url_for('static', filename='feedback.js') }}"></script>
 
 </body>
 </html>

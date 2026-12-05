@@ -1,0 +1,63 @@
+/* 피드백 버튼·입력 창 (처음 화면, 방 화면 공통) */
+.btn-feedback {
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    background: transparent;
+    color: #e5e7eb;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+}
+.btn-feedback:hover { background: rgba(255, 255, 255, 0.08); }
+
+.fb-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 1100;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.72);
+}
+.fb-overlay[hidden] { display: none; }
+.fb-box {
+    width: min(420px, calc(100vw - 32px));
+    padding: 20px;
+    border-radius: 16px;
+    background: #181818;
+    color: #e5e7eb;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    font-family: inherit;
+}
+.fb-title { font-size: 16px; font-weight: 700; }
+.fb-types { display: flex; flex-wrap: wrap; gap: 10px; font-size: 13px; }
+.fb-types label { cursor: pointer; }
+.fb-box textarea, .fb-box input[name="contact"] {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px;
+    border-radius: 10px;
+    border: 1px solid #3f3f46;
+    background: #0f0f0f;
+    color: #e5e7eb;
+    font: inherit;
+    font-size: 14px;
+    resize: vertical;
+}
+.fb-count { text-align: right; font-size: 11px; color: #9ca3af; margin-top: -6px; }
+.fb-msg { min-height: 18px; margin: 0; font-size: 13px; color: #93c5fd; }
+.fb-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.fb-actions button {
+    padding: 8px 16px;
+    border-radius: 999px;
+    border: 1px solid #3f3f46;
+    background: transparent;
+    color: #e5e7eb;
+    font-weight: 700;
+    cursor: pointer;
+}
+.fb-actions .fb-send { background: #1ed760; border-color: #1ed760; color: #000; }
+.fb-actions .fb-send:disabled { opacity: 0.5; cursor: default; }
