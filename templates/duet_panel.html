@@ -45,7 +45,11 @@
                     <option value="off">원키</option>
                 </select>
             </label>
-            <button id="studioSwap" class="btn-pill btn-pill-off studio-swap" aria-pressed="false">좌우 바꾸기 ⇄</button>
+            <div class="studio-toggles">
+                <button id="studioSwap" class="btn-pill btn-pill-off studio-swap" aria-pressed="false">좌우 바꾸기 ⇄</button>
+                <button id="studioBoth" class="btn-pill btn-pill-off studio-swap" aria-pressed="false"
+                        title="두 노래를 맞춘 채 겹쳐서 왼쪽·오른쪽 귀에 똑같이 들려줍니다">동시 음향 ◎</button>
+            </div>
         </div>
         <div class="studio-fields studio-sliders">
             <label>좌우 폭<input id="studioPan" type="range" min="0" max="1" step="0.05" value="1"></label>

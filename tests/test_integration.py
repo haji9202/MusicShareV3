@@ -166,6 +166,16 @@ class RoomIntegrationTest(unittest.TestCase):
         self.assertEqual(removed, {name, *manifest["stems"].values()})
         self.assertEqual(self.guest.get(f"/stream/{self.code}?file={manifest['stems']['sub']}").status_code, 404)
 
+    def test_both_ears_button_is_a_shared_live_setting(self):
+        """동시 음향: 호스트가 켜면 게스트 상태에도 반영, 게스트는 못 바꿈"""
+        url = f"/api/studio_settings/{self.code}"
+        self.assertFalse(self.state()["studio"]["both"])
+        self.assertEqual(self.guest.post(url, json={"both": True}).status_code, 403)
+        self.host.post(url, json={"both": True})
+        self.assertTrue(self.state()["studio"]["both"])
+        self.host.post(url, json={"both": False})
+        self.assertFalse(self.state()["studio"]["both"])
+
     def test_duet_key_mode_is_a_shared_live_setting(self):
         url = f"/api/studio_settings/{self.code}"
         self.assertEqual(self.state()["studio"]["key"], "normal")
