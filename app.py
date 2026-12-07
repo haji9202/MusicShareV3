@@ -471,28 +471,56 @@ def load_worker(code, url):
 
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
 LIST_ID = re.compile(r"[A-Za-z0-9_-]{2,64}")
-# 유튜브가 자동으로 만드는 추천 믹스(RD…)·나중에 볼 동영상(WL)·좋아요(LL, LM)는 곡 링크에 딸려 오는
-# 경우가 대부분이라, 영상 ID 가 함께 있으면 그 한 곡만 넣는다.
-AUTO_LISTS = ("RD", "WL", "LL", "LM")
+# 로그인한 본인만 볼 수 있는 목록: 나중에 볼 동영상(WL)·좋아요(LL, 유튜브 뮤직 LM)·내 믹스(RDMM…)
+PRIVATE_LISTS = ("WL", "LL", "LM")
+PRIVATE_LIST_MESSAGE = ("'나중에 볼 동영상'·'좋아요'·'내 믹스' 같은 본인 목록은 유튜브 로그인이 필요해서 "
+                        "가져올 수 없어요. 공개(또는 일부 공개) 재생목록이나 추천 믹스 링크를 넣어 주세요.")
 
 
-def youtube_playlist_id(url):
-    """유튜브 링크에 플레이리스트(list=)가 있으면 그 ID, 없거나 한 곡으로 볼 링크면 None.
-    watch?v=X&list=Y 처럼 둘 다 있으면 플레이리스트를 우선한다 (자동 믹스 등은 예외)."""
+def youtube_playlist(url):
+    """유튜브 링크에 목록(list=)이 있으면 {"list": 목록 ID, "video": 함께 있는 영상 ID 또는 None}.
+    watch?v=X&list=Y 처럼 둘 다 있으면 목록을 우선한다 (추천 믹스 RD… 도 목록 전체)."""
     try:
         parts = urlsplit(str(url).strip())
     except ValueError:
         return None
-    if parts.scheme not in ("http", "https") or (parts.hostname or "").lower() not in YOUTUBE_HOSTS:
+    host = (parts.hostname or "").lower()
+    if parts.scheme not in ("http", "https") or host not in YOUTUBE_HOSTS:
         return None
     query = parse_qs(parts.query)
     pid = (query.get("list") or [""])[0]
     if not LIST_ID.fullmatch(pid):
         return None
-    has_video = bool(query.get("v")) or (parts.hostname or "").lower() == "youtu.be" and len(parts.path) > 1
-    if has_video and pid.startswith(AUTO_LISTS):
+    video = (query.get("v") or [""])[0] if host != "youtu.be" else parts.path.strip("/")
+    return {"list": pid, "video": video if VIDEO_ID.fullmatch(video or "") else None}
+
+
+def is_private_list(pid):
+    return pid in PRIVATE_LISTS or pid.startswith("RDMM")
+
+
+def mix_seed(pid):
+    """추천 믹스 ID 에 들어 있는 시작 영상 ID (RD<영상>, 유튜브 뮤직 RDAMVM<영상>).
+    앨범·라디오(RDCLAK…, RDTMAK…)·채널 믹스(RDEM…, RDGMEM…) 등은 영상 ID 가 아니다."""
+    if pid.startswith(("RDCLAK", "RDTMAK", "RDEM", "RDGMEM", "RDQM", "RDMM")):
         return None
-    return pid
+    for prefix in ("RDAMVM", "RD"):
+        rest = pid[len(prefix):]
+        if pid.startswith(prefix) and VIDEO_ID.fullmatch(rest):
+            return rest
+    return None
+
+
+def playlist_sources(pid, video=None):
+    """yt-dlp 에 넘길 주소 후보. 추천 믹스는 playlist?list= 로 열면 유튜브가 거부하므로
+    (This playlist type is unviewable) 시작 영상과 함께 watch?v=…&list=… 로 연다."""
+    urls = []
+    if pid.startswith("RD"):
+        seed = video or mix_seed(pid)
+        if seed:
+            urls.append(f"https://www.youtube.com/watch?v={seed}&list={pid}")
+    urls.append(f"https://www.youtube.com/playlist?list={pid}")
+    return urls
 
 
 def _with_note(room, msg):
@@ -500,16 +528,23 @@ def _with_note(room, msg):
     return f"{msg} · {note}" if note else msg
 
 
-def playlist_worker(code, pid):
+def playlist_worker(code, pid, video=None):
     """목록(제목·ID)만 먼저 받아 대기 곡으로 넣고, 다운로드 워커를 깨운다."""
-    try:
-        title, tracks, skipped, total = list_playlist(
-            f"https://www.youtube.com/playlist?list={pid}", PLAYLIST_LIMIT)
-    except Exception as e:
-        print("PLAYLIST ERROR:", e)
-        update_room(code, load_error="플레이리스트를 가져오지 못했습니다. 공개(또는 일부 공개) 목록인지 확인해 주세요.")
+    is_mix = pid.startswith("RD")
+    listing = None
+    for source in playlist_sources(pid, video):
+        try:
+            listing = list_playlist(source, PLAYLIST_LIMIT)
+            break
+        except Exception as e:
+            print("PLAYLIST ERROR:", source, e)
+    if listing is None:
+        update_room(code, load_error=(
+            "추천 믹스를 가져오지 못했습니다. 믹스 안의 곡 링크(watch?v=…&list=RD…)로 다시 넣어 주세요."
+            if is_mix else "플레이리스트를 가져오지 못했습니다. 공개(또는 일부 공개) 목록인지 확인해 주세요."))
         change_loading(code, -1)
         return
+    title, tracks, skipped, total = listing
 
     start = []
 
@@ -520,12 +555,16 @@ def playlist_worker(code, pid):
         room["pending"] = room["pending"] + [
             {**t, "uid": uuid.uuid4().hex[:10]} for t in tracks]
         notes = []
-        if total > len(tracks) + skipped:
+        if is_mix:                       # 추천 믹스는 끝이 없어서 전체 곡 수 대신 상한만 안내
+            if len(tracks) >= PLAYLIST_LIMIT:
+                notes.append(f"추천 믹스는 앞에서부터 {PLAYLIST_LIMIT}곡까지만")
+        elif total > len(tracks) + skipped:
             notes.append(f"전체 {total}곡 중 앞에서부터 {PLAYLIST_LIMIT}곡까지만")
         if skipped:
             notes.append(f"비공개·삭제·긴 영상 {skipped}곡 건너뜀")
         room["playlist_note"] = " · ".join(notes) or None
-        room["playlist_status"] = _with_note(room, f"'{title}' {len(tracks)}곡을 목록에 넣었어요")
+        kind = "추천 믹스 " if is_mix else ""
+        room["playlist_status"] = _with_note(room, f"{kind}'{title}' {len(tracks)}곡을 목록에 넣었어요")
         if not room["pending_worker"]:
             room["pending_worker"] = True
             start.append(True)
@@ -1186,15 +1225,22 @@ def api_load(code):
     if not get_room(code):
         return jsonify({"error": "no room"}), 404
 
+    found = youtube_playlist(url)
+    if found and is_private_list(found["list"]):
+        if not found["video"]:
+            return jsonify({"error": PRIVATE_LIST_MESSAGE}), 400
+        # 본인 목록에 딸린 곡 링크면 그 한 곡만 넣고 이유를 알려 준다
+        update_room(code, playlist_status="본인 목록(로그인 필요)은 가져올 수 없어서 이 곡만 넣었어요")
+        url, found = f"https://www.youtube.com/watch?v={found['video']}", None
+
     update_room(code, load_error=None)
     change_loading(code, +1)
-    pid = youtube_playlist_id(url)
-    if pid:
-        run_async(playlist_worker, code, pid)
+    if found:
+        run_async(playlist_worker, code, found["list"], found["video"])
     else:
         run_async(load_worker, code, url)
 
-    return jsonify({"ok": True, "playlist": bool(pid)})
+    return jsonify({"ok": True, "playlist": bool(found)})
 
 
 @app.route("/api/remove_pending/<code>", methods=["POST"])

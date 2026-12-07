@@ -20,37 +20,62 @@ def vid(n):
 
 
 class PlaylistIdTest(unittest.TestCase):
-    def test_playlist_links_are_recognized(self):
-        pid = "PLabcDEF123_-xyz"
-        for url in [
-            f"https://www.youtube.com/playlist?list={pid}",
-            f"https://youtube.com/playlist?list={pid}&si=share",
-            f"https://www.youtube.com/watch?v=dQw4w9WgXcQ&list={pid}&index=3",   # 둘 다 있으면 목록 우선
-            f"https://m.youtube.com/watch?v=dQw4w9WgXcQ&list={pid}",
-            f"https://music.youtube.com/playlist?list={pid}",
-            f"https://music.youtube.com/watch?v=dQw4w9WgXcQ&list={pid}",
-            f"https://youtu.be/dQw4w9WgXcQ?list={pid}",
-            f"  https://www.youtube.com/playlist?list={pid}  ",
-        ]:
-            self.assertEqual(music.youtube_playlist_id(url), pid, url)
+    V = "dQw4w9WgXcQ"
 
-    def test_single_songs_and_auto_lists_stay_single(self):
+    def found(self, url):
+        return music.youtube_playlist(url)
+
+    def test_playlist_links_are_recognized(self):
+        pid, v = "PLabcDEF123_-xyz", self.V
+        for url, video in [
+            (f"https://www.youtube.com/playlist?list={pid}", None),
+            (f"https://youtube.com/playlist?list={pid}&si=share", None),
+            (f"https://www.youtube.com/watch?v={v}&list={pid}&index=3", v),     # 둘 다 있으면 목록 우선
+            (f"https://m.youtube.com/watch?v={v}&list={pid}", v),
+            (f"https://music.youtube.com/playlist?list={pid}", None),
+            (f"https://music.youtube.com/watch?v={v}&list={pid}", v),
+            (f"https://youtu.be/{v}?list={pid}", v),
+            (f"  https://www.youtube.com/playlist?list={pid}  ", None),
+        ]:
+            self.assertEqual(self.found(url), {"list": pid, "video": video}, url)
+
+    def test_recommended_mixes_are_playlists_too(self):
+        v = self.V
+        for url, expected in [
+            (f"https://www.youtube.com/watch?v={v}&list=RD{v}&start_radio=1", {"list": f"RD{v}", "video": v}),
+            (f"https://www.youtube.com/playlist?list=RD{v}", {"list": f"RD{v}", "video": None}),
+            (f"https://music.youtube.com/watch?v={v}&list=RDAMVM{v}", {"list": f"RDAMVM{v}", "video": v}),
+            ("https://music.youtube.com/playlist?list=RDCLAK5uy_abcdefghijklmnop", {"list": "RDCLAK5uy_abcdefghijklmnop", "video": None}),
+        ]:
+            self.assertEqual(self.found(url), expected, url)
+
+    def test_mix_is_opened_with_its_seed_video(self):
+        v = self.V
+        # 유튜브는 믹스를 playlist?list= 로 열면 거부 → 시작 영상과 함께 연다
+        self.assertEqual(music.playlist_sources(f"RD{v}")[0], f"https://www.youtube.com/watch?v={v}&list=RD{v}")
+        self.assertEqual(music.playlist_sources(f"RDAMVM{v}")[0], f"https://www.youtube.com/watch?v={v}&list=RDAMVM{v}")
+        self.assertEqual(music.playlist_sources("RDCLAK5uy_abc", v)[0],
+                         f"https://www.youtube.com/watch?v={v}&list=RDCLAK5uy_abc")
+        self.assertEqual(music.playlist_sources("RDCLAK5uy_abc"), ["https://www.youtube.com/playlist?list=RDCLAK5uy_abc"])
+        self.assertEqual(music.playlist_sources("PLx", v), ["https://www.youtube.com/playlist?list=PLx"])
+
+    def test_private_lists_are_identified(self):
+        for pid in ("WL", "LL", "LM", "RDMM", f"RDMM{self.V}"):
+            self.assertTrue(music.is_private_list(pid), pid)
+        for pid in ("PLx", f"RD{self.V}", "RDCLAK5uy_abc", "OLAK5uy_abc"):
+            self.assertFalse(music.is_private_list(pid), pid)
+
+    def test_non_playlist_links(self):
         for url in [
-            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            "https://youtu.be/dQw4w9WgXcQ",
-            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ&start_radio=1",  # 자동 믹스
-            "https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RDAMVMdQw4w9WgXcQ",
-            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=WL",
-            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=LL",
+            f"https://www.youtube.com/watch?v={self.V}",
+            f"https://youtu.be/{self.V}",
             "https://example.com/playlist?list=PLabcDEF123",          # 유튜브가 아님
             "https://www.youtube.com/playlist?list=PL<script>",        # 이상한 ID
             "javascript:alert(1)?list=PLabc",
             "",
         ]:
-            self.assertIsNone(music.youtube_playlist_id(url), url)
-        # 영상 없이 자동 믹스 목록 주소만 있으면 목록으로 (상한 적용)
-        self.assertEqual(music.youtube_playlist_id("https://www.youtube.com/playlist?list=RDCLAK5uy_abc"),
-                         "RDCLAK5uy_abc")
+            self.assertIsNone(self.found(url), url)
+        self.assertIsNone(self.found(f"https://www.youtube.com/watch?v=bad&list=PLx")["video"])   # 이상한 영상 ID 는 무시
 
 
 class ListPlaylistTest(unittest.TestCase):
@@ -93,6 +118,15 @@ class ListPlaylistTest(unittest.TestCase):
         self.assertEqual(total, 120)
         self.assertEqual(seen["extract_flat"], "in_playlist")     # 영상은 받지 않고 목록만
         self.assertFalse(seen["download"])
+
+    def test_duplicate_songs_are_listed_once(self):
+        entries = [{"id": vid(1), "title": "a", "duration": 1}, {"id": vid(2), "title": "b", "duration": 1},
+                   {"id": vid(1), "title": "a", "duration": 1}, {"id": vid(3), "title": "c", "duration": 1}]
+        info = {"_type": "playlist", "title": "Mix - a", "entries": entries}
+        with patch.object(audio_download, "YoutubeDL", self.fake_ydl(info, {})):
+            _, tracks, skipped, _ = audio_download.list_playlist("https://x", 50)
+        self.assertEqual([t["id"] for t in tracks], [vid(1), vid(2), vid(3)])
+        self.assertEqual(skipped, 0)
 
     def test_non_playlist_result_is_an_error(self):
         with patch.object(audio_download, "YoutubeDL", self.fake_ydl({"_type": "video"}, {})):
@@ -224,10 +258,63 @@ class PlaylistLoadTest(unittest.TestCase):
         self.assertFalse(state["is_loading"])
 
     def test_single_song_link_still_uses_single_download(self):
-        r = self.host.post(f"/api/load/{self.code}",
-                           json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ"})
+        r = self.host.post(f"/api/load/{self.code}", json={"url": "https://youtu.be/dQw4w9WgXcQ?si=x"})
         self.assertFalse(r.get_json()["playlist"])
         self.assertIs(self.launched[0][0], music.load_worker)
+
+    def test_recommended_mix_link_adds_the_whole_mix(self):
+        v = "dQw4w9WgXcQ"
+        tracks = [{"id": vid(i), "title": f"곡 {i}", "duration": 100} for i in range(1, 51)]
+        r, lister = self.load(f"https://www.youtube.com/watch?v={v}&list=RD{v}&start_radio=1",
+                              ("Mix - 어떤 곡", tracks, 0, 100))
+        self.assertTrue(r.get_json()["playlist"])
+        self.assertEqual(lister.call_args.args[0], f"https://www.youtube.com/watch?v={v}&list=RD{v}")
+        state = self.state()
+        self.assertEqual(len(state["pending"]), 50)
+        self.assertIn("추천 믹스 'Mix - 어떤 곡' 50곡", state["playlist_status"])
+        self.assertIn("추천 믹스는 앞에서부터 50곡까지만", state["playlist_status"])
+        self.assertNotIn("전체", state["playlist_status"])
+
+    def test_mix_falls_back_to_playlist_address(self):
+        calls = []
+
+        def lister(url, limit):
+            calls.append(url)
+            if "watch" in url:
+                raise RuntimeError("unviewable")
+            return ("라디오", [{"id": vid(1), "title": "a", "duration": 1}], 0, 1)
+
+        with patch.object(music, "list_playlist", lister):
+            self.host.post(f"/api/load/{self.code}", json={"url": "https://www.youtube.com/playlist?list=RDdQw4w9WgXcQ"})
+            fn, args = self.launched.pop(0)
+            with patch.object(music, "pending_worker", lambda code: None):
+                fn(*args)
+        self.assertEqual(calls, ["https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ",
+                                 "https://www.youtube.com/playlist?list=RDdQw4w9WgXcQ"])
+        self.assertEqual(len(self.state()["pending"]), 1)
+
+    def test_mix_failure_has_its_own_message(self):
+        with patch.object(music, "list_playlist", side_effect=RuntimeError("unviewable")):
+            self.host.post(f"/api/load/{self.code}", json={"url": "https://www.youtube.com/playlist?list=RDdQw4w9WgXcQ"})
+            self.run_jobs()
+        self.assertIn("추천 믹스를 가져오지 못했습니다", self.state()["load_error"])
+
+    def test_private_lists_explain_login_is_needed(self):
+        for url in ["https://www.youtube.com/playlist?list=WL", "https://www.youtube.com/playlist?list=LL",
+                    "https://music.youtube.com/playlist?list=LM"]:
+            r = self.host.post(f"/api/load/{self.code}", json={"url": url})
+            self.assertEqual(r.status_code, 400, url)
+            self.assertIn("로그인이 필요", r.get_json()["error"])
+        self.assertEqual(self.launched, [])
+        self.assertFalse(self.state()["is_loading"])
+        # 곡 링크에 본인 목록이 딸려 있으면 그 곡만 넣고 이유를 보여 준다
+        r = self.host.post(f"/api/load/{self.code}",
+                           json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=WL&index=2"})
+        self.assertFalse(r.get_json()["playlist"])
+        fn, args = self.launched[0]
+        self.assertIs(fn, music.load_worker)
+        self.assertEqual(args[1], "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        self.assertIn("이 곡만 넣었어요", self.state()["playlist_status"])
 
     def test_room_with_pending_songs_is_not_idle(self):
         self.load(self.PL_URL, ("목록", [{"id": vid(1), "title": "a", "duration": 1}], 0, 1))
