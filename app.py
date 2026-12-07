@@ -226,6 +226,7 @@ def create_room(host_ip=None):
             "mix_map": {},
             "mix_queue": [],
             "mix_worker_active": False,
+            "automix_original": {},            # 오토믹스 B' 경로 -> 원래 B {"path","meta"} (순서가 바뀌면 되돌림)
             "duet_status": None,
             "stems": {},                       # 스튜디오 듀엣 스템 파일 이름 -> 경로
             "studio": dict(STUDIO_DEFAULT),
@@ -387,15 +388,15 @@ def automix_replace_next(code, fileA, fileB):
         }
         replaced["ok"] = True
         meta = room["track_meta"].pop(fileB)
-        meta["duration"] = res["duration"]
-        room["track_meta"][newB_path] = meta
+        # 원곡 B 는 보관: 나중에 순서가 바뀌어 A 뒤가 아니게 되면 B' (A 끝부분이 섞인 파일) 대신 되돌린다
+        room["automix_original"][newB_path] = {"path": fileB, "meta": dict(meta)}
+        room["track_meta"][newB_path] = {**meta, "duration": res["duration"]}
         return {"playlist": pl, "mix_map": mix_map}
 
     mutate_room(code, fn)
 
-    # 사용되지 않는 쪽 파일 정리
-    stale = fileB if replaced["ok"] else newB_path
-    remove_files_later([stale])
+    if not replaced["ok"]:                 # 쓰이지 않은 믹스 파일 정리
+        remove_files_later([newB_path])
 
 
 def queue_mix(room, fileB):
@@ -1088,6 +1089,88 @@ def api_set_state(code):
 
 
 # ============================
+# 플레이리스트 순서 변경 (호스트)
+# ============================
+
+def reorder_playlist(room, new_pl):
+    """ROOM_LOCK 안에서. new_pl 은 지금 플레이리스트의 순서만 바꾼 것.
+    오토믹스 전환(A→B')은 B' 가 여전히 A 바로 뒤일 때만 유지하고, 끊어지면 B' 를 원곡 B 로 되돌린다.
+    새로 이웃이 된 곡들은 (오토믹스가 켜져 있으면) 다시 믹스를 준비하고, 지금 곡의 다음 곡을 먼저 한다.
+    반환: 더 이상 쓰지 않는 B' 파일 목록."""
+    old = room["playlist"]
+    old_pairs = set(zip(old, old[1:]))
+    pl = list(new_pl)
+    mix_map = dict(room.get("mix_map", {}))
+    originals = room.setdefault("automix_original", {})
+    cur = room["current_file"]
+    stale = []
+    changed = True
+    while changed:                       # B' 를 되돌리면 B' 에서 출발하던 전환도 끊기므로 반복
+        changed = False
+        pairs = set(zip(pl, pl[1:]))
+        for a, t in list(mix_map.items()):
+            b = t.get("next")
+            if a in pl and (a, b) in pairs:
+                continue
+            del mix_map[a]
+            changed = True
+            original = originals.get(b)
+            if original and b in pl and b != cur:    # 재생 중인 B' 는 그대로 둔다
+                del originals[b]
+                pl[pl.index(b)] = original["path"]
+                room["track_meta"][original["path"]] = original["meta"]
+                room["track_meta"].pop(b, None)
+                stale.append(b)
+    room["playlist"] = pl
+    room["mix_map"] = mix_map
+
+    if room["automix_enabled"]:
+        fresh = [b for a, b in zip(pl, pl[1:]) if (a, b) not in old_pairs and a not in mix_map]
+        if cur in pl and pl.index(cur) + 1 < len(pl) and pl[pl.index(cur) + 1] in fresh:
+            nxt = pl[pl.index(cur) + 1]
+            fresh.remove(nxt)
+            fresh.insert(0, nxt)
+        if fresh:
+            room["mix_queue"] = fresh + [x for x in room["mix_queue"] if x not in fresh]
+            queue_mix(room, fresh[0])
+    return stale
+
+
+@app.route("/api/move/<code>", methods=["POST"])
+def api_move(code):
+    """곡 하나를 플레이리스트의 index 위치로 옮긴다 (드래그 앤 드롭, ▲▼ 버튼)."""
+    if not is_host(code):
+        return jsonify({"error": "host only"}), 403
+    data = request.json or {}
+    name = os.path.basename(str(data.get("path") or ""))
+    try:
+        index = int(data.get("index"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "bad index"}), 400
+    result = {"stale": []}
+
+    def fn(room):
+        pl = room["playlist"]
+        src = next((p for p in pl if os.path.basename(p) == name), None)
+        if src is None:
+            result["error"] = "목록에 없는 곡입니다. 화면을 새로 고쳐 주세요."
+            return {}
+        new_pl = [p for p in pl if p != src]
+        new_pl.insert(max(0, min(index, len(new_pl))), src)
+        if new_pl != pl:
+            result["stale"] = reorder_playlist(room, new_pl)
+        return {"playlist": room["playlist"]}
+
+    if mutate_room(code, fn) is None:
+        return jsonify({"error": "no room"}), 404
+    if result.get("error"):
+        return jsonify({"error": result["error"]}), 409
+    if result["stale"]:
+        remove_files_later(result["stale"])
+    return jsonify({"ok": True})
+
+
+# ============================
 # LOAD API
 # ============================
 
@@ -1291,6 +1374,9 @@ def api_remove_from_playlist(code):
             return {}
         removed_paths.extend(removed)
         for p in removed:
+            original = room.get("automix_original", {}).pop(p, None)
+            if original:
+                removed_paths.append(original["path"])
             meta = room["track_meta"].pop(p, {})
             if meta.get("cover"):
                 removed_paths.append(meta["cover"])

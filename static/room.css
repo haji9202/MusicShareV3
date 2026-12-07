@@ -652,7 +652,10 @@ button.room-code-pill.copied .room-code-icon {
 }
 
 .pl-remove {
-    display: none;
+    /* 마우스를 올렸을 때만 보이지만 자리는 늘 차지한다: 나타나면서 옆 버튼(▲▼)이 밀려
+       누르려던 자리에 ✕ 가 오는 일이 없게 */
+    display: flex;
+    visibility: hidden;
     background: none;
     border: none;
     color: var(--text-muted);
@@ -661,8 +664,12 @@ button.room-code-pill.copied .room-code-icon {
     border-radius: 50%;
     transition: color 0.15s;
 }
-.playlist-item:hover .pl-remove {
-    display: flex;
+.playlist-item:hover .pl-remove,
+.playlist-item:focus-within .pl-remove {
+    visibility: visible;
+}
+@media (hover: none) {           /* 휴대폰 등 마우스가 없는 화면에서는 늘 보이게 */
+    .pl-remove { visibility: visible; }
 }
 .pl-remove:hover {
     color: var(--negative);
@@ -892,3 +899,35 @@ button.room-code-pill.copied .room-code-icon {
 .playlist-item.is-pending { opacity: 0.55; cursor: default; }
 .playlist-item.is-pending.is-downloading { opacity: 0.85; }
 .playlist-item.is-downloading .pl-artist { color: var(--accent); }
+
+/* 플레이리스트 순서 바꾸기 (호스트): 끌기 손잡이 + ▲▼ */
+.pl-handle, .pl-order button {
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    padding: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+}
+.pl-handle {
+    cursor: grab;
+    touch-action: none;          /* 터치로 끌 때 화면이 스크롤되지 않게 */
+    margin-right: -6px;
+    min-width: 28px;
+    min-height: 36px;
+}
+.pl-handle:hover, .pl-order button:not(:disabled):hover { color: var(--text-primary); background: rgba(255,255,255,0.08); }
+.pl-order { display: flex; flex-direction: column; }
+.pl-order button { cursor: pointer; padding: 1px 6px; }
+.pl-order button:disabled { opacity: 0.25; cursor: default; }
+.pl-handle:focus-visible, .pl-order button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.playlist-item.is-dragging {
+    position: relative;
+    z-index: 2;
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-heavy);
+    cursor: grabbing;
+}
+.playlist-item.is-dragging .pl-handle { cursor: grabbing; color: var(--accent); }
