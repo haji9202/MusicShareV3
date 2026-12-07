@@ -881,3 +881,14 @@ button.room-code-pill.copied .room-code-icon {
     font-weight: 700;
     cursor: pointer;
 }
+
+/* 플레이리스트 링크로 들어온, 아직 받지 않은 곡 */
+.playlist-status {
+    margin: -4px 0 10px;
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+.playlist-status:empty { display: none; }
+.playlist-item.is-pending { opacity: 0.55; cursor: default; }
+.playlist-item.is-pending.is-downloading { opacity: 0.85; }
+.playlist-item.is-downloading .pl-artist { color: var(--accent); }

@@ -13,6 +13,7 @@ const volumeBar        = document.getElementById("volumeBar");
 const loadBtn          = document.getElementById("loadBtn");
 const automixBtn       = document.getElementById("automixBtn");
 const playlistEl       = document.getElementById("playlist");
+const playlistStatusEl = document.getElementById("playlistStatus");
 const trackCountEl     = document.getElementById("trackCount");
 const loadingOverlay   = document.getElementById("loadingOverlay");
 const clickHint        = document.getElementById("clickHint");
@@ -195,7 +196,9 @@ async function updateGradientBackground(thumbnailUrl) {
 // === Playlist View ===
 function updatePlaylistView(state) {
     if (!playlistEl || !state.playlist) return;
-    const key = JSON.stringify([state.playlist, state.current_file, state.track_meta]);
+    const pending = state.pending || [];
+    if (playlistStatusEl) playlistStatusEl.textContent = state.playlist_status || "";
+    const key = JSON.stringify([state.playlist, state.current_file, state.track_meta, pending]);
     if (key === lastPlaylistKey) return;
     lastPlaylistKey = key;
     playlistEl.innerHTML = "";
@@ -204,7 +207,7 @@ function updatePlaylistView(state) {
     const current = state.current_file;
     const meta    = state.track_meta || {};
 
-    if (list.length === 0) {
+    if (list.length === 0 && pending.length === 0) {
         const empty = document.createElement("li");
         empty.className = "playlist-empty";
         empty.textContent = ROLE === "host" ? "트랙이 없습니다. YouTube URL을 추가해보세요." : "호스트가 곡을 추가하면 이곳에 표시됩니다.";
@@ -212,7 +215,7 @@ function updatePlaylistView(state) {
     }
 
     if (trackCountEl) {
-        trackCountEl.textContent = `${list.length}곡`;
+        trackCountEl.textContent = `${list.length}곡` + (pending.length ? ` · 대기 ${pending.length}곡` : "");
     }
 
     list.forEach((path, idx) => {
@@ -265,6 +268,29 @@ function updatePlaylistView(state) {
             });
         }
 
+        playlistEl.appendChild(li);
+    });
+
+    // 플레이리스트 링크에서 온, 아직 받지 않은 곡 (제목만 먼저 보임)
+    pending.forEach((t, i) => {
+        const li = document.createElement("li");
+        li.className = "playlist-item is-pending" + (t.downloading ? " is-downloading" : "");
+        li.innerHTML = `
+            <span class="pl-index">${list.length + i + 1}</span>
+            <div class="pl-thumb"></div>
+            <div class="pl-info">
+                <div class="pl-title">${escHtml(t.title)}</div>
+                <div class="pl-artist">${t.downloading ? "받는 중…" : "대기"}</div>
+            </div>
+            <span class="pl-duration">${t.duration ? formatTime(t.duration) : ""}</span>
+            ${ROLE === "host" ? `<button class="pl-remove" title="목록에서 빼기" aria-label="${escAttr(t.title)} 목록에서 빼기">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+            </button>` : ""}
+        `;
+        if (ROLE === "host") {
+            li.querySelector(".pl-remove").addEventListener("click", () =>
+                postRoom("remove_pending", {id: t.id}).then(refreshState).catch(showError));
+        }
         playlistEl.appendChild(li);
     });
 
