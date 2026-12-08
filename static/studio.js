@@ -6,8 +6,8 @@
 // DUET MIX(.duet 의 kind == "lr")는 서버가 섞은 파일 없이 원곡 두 개 + 설정값(키 차이, 시간 대응표,
 // 음량 배율)만 받는다. 키 맞춤·시간 정렬은 Signalsmith Stretch(WASM, MIT) 노드가 브라우저에서 실시간으로 한다.
 //
-// room.js 가 쓰는 함수: Studio.isStudioPath, load, start, stop, tick, onState
-// (audioCtx, masterGain, currentBuffer, ROOM_CODE, ROLE 은 room.js / 템플릿의 전역)
+// room.js 가 쓰는 함수: Studio.isStudioPath, load, start, stop, tick, onState, isPanelOpen, closePanel
+// (audioCtx, masterGain, currentBuffer, postRoom, refreshState, toast, ROOM_CODE, ROLE 은 room.js / 템플릿의 전역)
 
 const Studio = (() => {
     const DEFAULT = {
@@ -444,40 +444,77 @@ const Studio = (() => {
         }
     }
 
-    // ---------- 표시 ----------
+    // ---------- 표시 (재생 화면의 듀엣 미터) ----------
     function sideName(p) {
         return p < -0.33 ? "왼쪽" : p > 0.33 ? "오른쪽" : "가운데";
+    }
+
+    let meterParts = null;
+    function meterSkeleton() {
+        meterEl.innerHTML = `
+            <div class="meter-head">
+                <span class="meter-title"><svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg><span class="meter-mode"></span></span>
+                <span class="chip meter-key"></span>
+            </div>
+            <div class="meter-stage" aria-hidden="true">
+                <span class="meter-side l">L</span>
+                <span class="meter-dot m" title="메인">M</span>
+                <span class="meter-dot s" title="서브">S</span>
+                <span class="meter-side r">R</span>
+            </div>
+            <p class="meter-text"></p>`;
+        meterParts = {
+            mode: meterEl.querySelector(".meter-mode"), key: meterEl.querySelector(".meter-key"),
+            m: meterEl.querySelector(".meter-dot.m"), s: meterEl.querySelector(".meter-dot.s"),
+            text: meterEl.querySelector(".meter-text"),
+        };
+    }
+
+    function placeDot(dot, pan, gain) {
+        dot.style.left = `${((pan + 1) / 2) * 100}%`;
+        dot.style.opacity = String(0.3 + 0.7 * Math.min(1, gain));
+        dot.style.transform = `scale(${0.75 + 0.3 * Math.min(1, gain)})`;
     }
 
     function updateMeter(track, t) {
         if (!meterEl) return;
         if (!track || !track.isDuet) {
-            meterEl.style.display = "none";
+            hideMeter();
             return;
         }
+        if (!meterParts) meterSkeleton();
         const m = computeMix(track, t);
         const pct = v => `${Math.round(v * 100)}%`;
-        let txt = settings.both
-            ? `🎧 동시 음향 · 양쪽 귀에 메인 ${pct(m.gM)} + 서브 ${pct(m.gS)}`
-            : `🎧 ${MODE_LABEL[settings.mode] || settings.mode} · 메인 ${sideName(m.pM)} ${pct(m.gM)} · 서브 ${sideName(m.pS)} ${pct(m.gS)}`;
-        if (track.buffers.harmony) txt += ` · 화음 ${pct(m.gH)}`;
         const man = track.manifest;
+
+        meterParts.mode.textContent = settings.both ? "동시 음향" : (MODE_LABEL[settings.mode] || settings.mode);
+        // 동시 음향: 둘 다 가운데에서 살짝 비켜 겹쳐 보이게
+        placeDot(meterParts.m, settings.both ? -0.08 : m.pM, m.gM);
+        placeDot(meterParts.s, settings.both ? 0.08 : m.pS, m.gS);
+
+        let key = "";
         if (man.kind === "lr") {
             const semis = lrSemitones(man, man.lower);
-            txt += semis ? ` · 키 맞춤: ${man.lower === "main" ? "메인" : "서브"} +${semis}반음`
-                           + (settings.key === "formant" ? " (목소리 톤 유지)" : "")
-                         : man.pitch_shift ? " · 원키" : " · 키 같음";
-            if (!man.frames && (settings.mode === "alternate" || settings.mode === "follow")) {
-                txt += " · 이 모드는 스튜디오 듀엣 전용 (좌우 고정으로 재생)";
-            }
+            key = semis ? `${man.lower === "main" ? "메인" : "서브"} +${semis}반음${settings.key === "formant" ? " · 톤 유지" : ""}`
+                        : man.pitch_shift ? "원키" : "키 같음";
         }
-        if (m.note) txt += ` · ${m.note}`;
-        meterEl.textContent = txt;
-        meterEl.style.display = "block";
+        meterParts.key.textContent = key;
+        meterParts.key.hidden = !key;
+
+        const parts = settings.both
+            ? [`양쪽 귀에 메인 ${pct(m.gM)} + 서브 ${pct(m.gS)}`]
+            : [`메인 ${sideName(m.pM)} ${pct(m.gM)}`, `서브 ${sideName(m.pS)} ${pct(m.gS)}`];
+        if (track.buffers.harmony) parts.push(`화음 ${pct(m.gH)}`);
+        if (man.kind === "lr" && !man.frames && (settings.mode === "alternate" || settings.mode === "follow")) {
+            parts.push("이 모드는 스튜디오 듀엣 전용이라 좌우 고정으로 재생해요");
+        }
+        if (m.note) parts.push(m.note);
+        meterParts.text.textContent = parts.join(" · ");
+        meterEl.hidden = false;
     }
 
     function hideMeter() {
-        if (meterEl) meterEl.style.display = "none";
+        if (meterEl && !meterEl.hidden) meterEl.hidden = true;
     }
 
     // ---------- 설정 (서버 상태) ----------
@@ -490,33 +527,57 @@ const Studio = (() => {
         }
     }
 
-    // ---------- 호스트 UI ----------
+    // ---------- 호스트 UI (듀엣 스튜디오 서랍) ----------
     const $ = id => document.getElementById(id);
+
+    // 라디오 버튼 묶음(.seg)을 값 하나처럼 다룬다
+    function radios(id) {
+        const el = $(id);
+        if (!el) return null;
+        return {
+            el,
+            get value() { return el.querySelector("input:checked")?.value; },
+            set(v) {
+                const input = [...el.querySelectorAll("input")].find(r => r.value === String(v));
+                if (input && !input.checked) input.checked = true;
+            },
+            onChange(fn) { el.addEventListener("change", fn); },
+        };
+    }
+
     const ui = {
-        panel: $("extraPanel"), btn: $("extraBtn"),
-        mode: $("studioMode"), swap: $("studioSwap"), both: $("studioBoth"), pan: $("studioPan"),
+        panel: $("extraPanel"), backdrop: $("extraBackdrop"), btn: $("extraBtn"), close: $("extraClose"),
+        mode: radios("studioMode"), duetKey: radios("duetKey"),
+        same: radios("studioSame"), key: radios("studioKey"),
+        swap: $("studioSwap"), both: $("studioBoth"),
+        pan: $("studioPan"), panVal: $("studioPanVal"),
         sweep: $("studioSweep"), sweepVal: $("studioSweepVal"),
-        other: $("studioOther"), harm: $("studioHarm"),
+        other: $("studioOther"), otherVal: $("studioOtherVal"),
+        harm: $("studioHarm"), harmVal: $("studioHarmVal"),
         loud: $("studioLoud"), chorus: $("studioChorus"),
-        create: $("studioBtn"), same: $("studioSame"), key: $("studioKey"),
-        harmony: $("studioHarmony"), status: $("duetStatus"),
-        duetKey: $("duetKey"), exportBtn: $("duetExportBtn"),
+        create: $("studioBtn"), duetBtn: $("duetBtn"), harmony: $("studioHarmony"),
+        status: $("duetStatus"), exportBtn: $("duetExportBtn"),
+        mainUrl: $("duetMainUrl"), subUrl: $("duetSubUrl"),
     };
 
     function syncControls() {
-        if (ROLE !== "host" || !ui.mode) return;
+        if (ROLE !== "host" || !ui.panel) return;
         const set = (el, v) => { if (el && document.activeElement !== el) el.value = v; };
-        set(ui.mode, settings.mode);
+        const pct = v => `${Math.round(v * 100)}%`;
+        ui.mode.set(settings.mode);
+        ui.duetKey.set(settings.key);
         set(ui.pan, settings.pan);
         set(ui.sweep, settings.sweep);
         set(ui.other, settings.other_gain);
         set(ui.harm, settings.harmony_gain);
-        if (ui.loud) ui.loud.checked = !!settings.loud;
-        if (ui.chorus) ui.chorus.checked = !!settings.chorus;
-        if (ui.sweepVal) ui.sweepVal.textContent = `${Math.round(settings.sweep)}초`;
-        if (ui.swap) ui.swap.setAttribute("aria-pressed", String(settings.swap));
-        if (ui.both) ui.both.setAttribute("aria-pressed", String(!!settings.both));
-        set(ui.duetKey, settings.key);
+        ui.panVal.textContent = pct(settings.pan);
+        ui.sweepVal.textContent = `${Math.round(settings.sweep)}초`;
+        ui.otherVal.textContent = pct(settings.other_gain);
+        ui.harmVal.textContent = pct(settings.harmony_gain);
+        ui.loud.checked = !!settings.loud;
+        ui.chorus.checked = !!settings.chorus;
+        ui.swap.setAttribute("aria-pressed", String(!!settings.swap));
+        ui.both.setAttribute("aria-pressed", String(!!settings.both));
     }
 
     async function flushSettings() {
@@ -527,7 +588,7 @@ const Studio = (() => {
         try {
             await postRoom("studio_settings", settings);
         } catch (error) {
-            ui.status.textContent = error.message;
+            toast(`믹스 설정을 보내지 못했어요: ${error.message}`, "error");
         } finally {
             sending = false;
             if (version !== settingsVersion && !pendingSend) flushSettings();
@@ -543,13 +604,43 @@ const Studio = (() => {
         pendingSend = setTimeout(flushSettings, 120);
     }
 
+    // 서랍 열고 닫기. 넓은 화면은 오른쪽 서랍(뒤 화면도 계속 조작 가능), 좁은 화면은 아래 시트
+    let panelReturn = null;
+    function isPanelOpen() {
+        return !!ui.panel && !ui.panel.hidden;
+    }
+
+    function openPanel() {
+        if (!ui.panel || isPanelOpen()) return;
+        panelReturn = document.activeElement;
+        ui.panel.hidden = false;
+        ui.backdrop.hidden = false;
+        document.body.classList.add("sheet-open");
+        ui.btn.setAttribute("aria-expanded", "true");
+        ui.close.focus({ preventScroll: true });
+    }
+
+    function closePanel() {
+        if (!isPanelOpen()) return;
+        ui.panel.hidden = true;
+        ui.backdrop.hidden = true;
+        document.body.classList.remove("sheet-open");
+        ui.btn.setAttribute("aria-expanded", "false");
+        (panelReturn && document.contains(panelReturn) ? panelReturn : ui.btn).focus({ preventScroll: true });
+        panelReturn = null;
+    }
+
+    function setStatus(text) {
+        if (ui.status) ui.status.textContent = text;
+    }
+
     if (ROLE === "host" && ui.panel) {
-        ui.btn.onclick = () => {
-            ui.panel.hidden = !ui.panel.hidden;
-            ui.btn.setAttribute("aria-expanded", String(!ui.panel.hidden));
-            ui.btn.querySelector("span").textContent = ui.panel.hidden ? "▾" : "▴";
-        };
-        ui.mode.onchange = () => sendSettings({ mode: ui.mode.value });
+        ui.btn.onclick = () => (isPanelOpen() ? closePanel() : openPanel());
+        ui.close.onclick = closePanel;
+        ui.backdrop.onclick = closePanel;
+
+        ui.mode.onChange(() => sendSettings({ mode: ui.mode.value }));
+        ui.duetKey.onChange(() => sendSettings({ key: ui.duetKey.value }));
         ui.swap.onclick = () => sendSettings({ swap: !settings.swap });
         ui.both.onclick = () => sendSettings({ both: !settings.both });
         ui.pan.oninput = () => sendSettings({ pan: Number(ui.pan.value) });
@@ -559,36 +650,45 @@ const Studio = (() => {
         ui.loud.onchange = () => sendSettings({ loud: ui.loud.checked });
         ui.chorus.onchange = () => sendSettings({ chorus: ui.chorus.checked });
 
+        for (const input of [ui.mainUrl, ui.subUrl]) {
+            input.addEventListener("input", () => input.removeAttribute("aria-invalid"));
+        }
+
         async function createDuet(endpoint, options) {
-            const mainUrl = $("duetMainUrl").value.trim();
-            const subUrl = $("duetSubUrl").value.trim();
-            if (!mainUrl || !subUrl) {
-                ui.status.textContent = "메인/서브 URL을 모두 입력하세요";
+            const mainUrl = ui.mainUrl.value.trim();
+            const subUrl = ui.subUrl.value.trim();
+            const missing = !mainUrl ? ui.mainUrl : !subUrl ? ui.subUrl : null;
+            if (missing) {
+                missing.setAttribute("aria-invalid", "true");
+                missing.focus();
+                setStatus("메인과 서브 칸에 YouTube 곡 링크를 모두 넣어 주세요");
                 return;
             }
             setBusy(true);
-            ui.status.textContent = "요청 중...";
+            setStatus("요청하는 중…");
             try {
                 await postRoom(endpoint, {main_url: mainUrl, sub_url: subUrl, ...options});
+                toast("듀엣 곡을 만들기 시작했어요. 다 되면 재생목록에 들어가요");
                 await refreshState();
             } catch (error) {
-                ui.status.textContent = error.message;
+                setStatus(error.message);
                 setBusy(false);
             }
         }
         ui.create.onclick = () => createDuet("studio", {
             same_song: ui.same.value === "1", key_match: ui.key.value, harmony: ui.harmony.checked,
         });
-        $("duetBtn").onclick = () => createDuet("duet", {});
-        ui.duetKey.onchange = () => sendSettings({ key: ui.duetKey.value });
+        ui.duetBtn.onclick = () => createDuet("duet", {});
+
         ui.exportBtn.onclick = async () => {
             const track = currentBuffer;
             if (!track?.manifest || track.manifest.kind !== "lr") {
-                ui.status.textContent = "지금 재생 중인 곡이 DUET MIX 일 때 저장할 수 있어요";
+                toast("지금 재생 중인 곡이 DUET MIX 일 때 저장할 수 있어요");
                 return;
             }
             ui.exportBtn.disabled = true;
-            ui.status.textContent = "브라우저에서 파일 만드는 중...";
+            ui.exportBtn.classList.add("is-busy");
+            setStatus("브라우저에서 파일을 만드는 중…");
             try {
                 const t0 = performance.now();
                 const blob = await exportLr(track);
@@ -597,11 +697,15 @@ const Studio = (() => {
                 a.download = `${(track.manifest.title || "duet").replace(/[\/:*?"<>|]/g, "_")}.wav`;
                 a.click();
                 setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-                ui.status.textContent = `파일 저장 완료 (${((performance.now() - t0) / 1000).toFixed(1)}초)`;
+                const msg = `파일을 저장했어요 (${((performance.now() - t0) / 1000).toFixed(1)}초)`;
+                setStatus(msg);
+                toast(msg, "success");
             } catch (error) {
-                ui.status.textContent = `파일 저장 실패: ${error.message}`;
+                setStatus(`파일 저장 실패: ${error.message}`);
+                toast(`파일을 저장하지 못했어요: ${error.message}`, "error");
             } finally {
                 ui.exportBtn.disabled = false;
+                ui.exportBtn.classList.remove("is-busy");
             }
         };
         syncControls();
@@ -609,9 +713,9 @@ const Studio = (() => {
 
     function setBusy(busy) {
         if (ui.create) ui.create.disabled = busy;
-        if ($("duetBtn")) $("duetBtn").disabled = busy;
+        if (ui.duetBtn) ui.duetBtn.disabled = busy;
     }
 
     return { isStudioPath, load, start, stop, tick, onState, hideMeter, setBusy, computeMix,
-             exportLr, mapTime };
+             exportLr, mapTime, openPanel, closePanel, isPanelOpen };
 })();

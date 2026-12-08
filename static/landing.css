@@ -1,0 +1,232 @@
+/* ==========================================================
+   처음 화면
+   - 휴대폰: 소개 → 시작 카드 → 특징
+   - 넓은 화면(960px~): 왼쪽 소개·특징, 오른쪽 시작 카드
+   ========================================================== */
+
+body.landing-page {
+    display: flex;
+    flex-direction: column;
+    min-height: 100dvh;
+    overflow-x: hidden;
+}
+
+.landing-ambient {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background:
+        radial-gradient(60% 50% at 8% -8%, color-mix(in srgb, var(--accent) 22%, transparent) 0%, transparent 70%),
+        radial-gradient(45% 40% at 100% 30%, rgb(70 90 255 / 0.10) 0%, transparent 70%),
+        radial-gradient(60% 45% at 50% 110%, color-mix(in srgb, var(--accent) 9%, transparent) 0%, transparent 70%),
+        var(--bg);
+}
+
+.landing-top, .landing, .landing-foot { position: relative; z-index: 1; }
+
+.landing-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: max(14px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) 14px max(20px, env(safe-area-inset-left));
+}
+.landing-top .brand { color: var(--text); }
+
+.landing {
+    flex: 1;
+    display: grid;
+    grid-template-areas: "hero" "card" "features";
+    align-content: center;
+    gap: 28px;
+    width: 100%;
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 16px max(20px, env(safe-area-inset-right)) 32px max(20px, env(safe-area-inset-left));
+    animation: rise 0.6s var(--ease);
+}
+@keyframes rise { from { opacity: 0; transform: translateY(16px); } }
+
+/* ---------- 소개 ---------- */
+.hero { grid-area: hero; }
+.hero-eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    height: 30px;
+    padding: 0 14px 0 12px;
+    border-radius: var(--r-pill);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    color: var(--accent);
+    font-size: 13px;
+    font-weight: 700;
+}
+.hero-eyebrow .eq { display: inline-flex; align-items: flex-end; gap: 2px; height: 12px; }
+.hero-eyebrow .eq i {
+    width: 3px;
+    height: 100%;
+    border-radius: 1px;
+    background: currentColor;
+    transform-origin: bottom;
+    animation: eq 0.9s ease-in-out infinite alternate;
+}
+.hero-eyebrow .eq i:nth-child(2) { animation-delay: -0.35s; }
+.hero-eyebrow .eq i:nth-child(3) { animation-delay: -0.7s; }
+@keyframes eq { from { transform: scaleY(0.25); } to { transform: scaleY(1); } }
+
+.hero-title {
+    margin-top: 18px;
+    font-size: clamp(38px, 10vw, 72px);
+    font-weight: 700;
+    line-height: 1.08;
+    letter-spacing: -0.045em;
+}
+.hero-accent {
+    background: linear-gradient(100deg, var(--accent) 10%, #a8f5c4 90%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+}
+.hero-text {
+    max-width: 440px;
+    margin-top: 16px;
+    color: var(--text-2);
+    font-size: clamp(15px, 2.2vw, 18px);
+    line-height: 1.6;
+}
+
+/* ---------- 시작 카드 ---------- */
+.action-card {
+    grid-area: card;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    width: 100%;
+    max-width: 480px;
+    padding: 24px;
+    border-radius: var(--r-xl);
+    background: rgb(28 28 31 / 0.72);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-3);
+    backdrop-filter: blur(24px) saturate(140%);
+    -webkit-backdrop-filter: blur(24px) saturate(140%);
+}
+.action { display: flex; flex-direction: column; gap: 14px; }
+.action-head { display: flex; align-items: center; gap: 14px; }
+.action-icon {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    flex: none;
+    border-radius: 14px;
+    background: var(--surface-2);
+    color: var(--text);
+}
+.action-title { font-size: 17px; font-weight: 700; letter-spacing: -0.015em; }
+.action-title label { cursor: pointer; }
+.action-desc { margin-top: 2px; color: var(--text-2); font-size: 14px; }
+
+.divider {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    color: var(--text-3);
+    font-size: 12px;
+    font-weight: 600;
+}
+.divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+
+.join-row { display: flex; gap: 8px; }
+.join-input {
+    height: 52px;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: 0.22em;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+.join-input::placeholder { color: rgb(255 255 255 / 0.22); letter-spacing: 0.22em; }
+.join-input.is-valid { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.join-input[aria-invalid="true"] { border-color: color-mix(in srgb, var(--danger) 60%, transparent); }
+.join-btn { padding: 0 20px; }
+.join-state { min-height: 18px; margin-top: -6px; color: var(--accent); font-size: 13px; text-align: center; }
+.join-state:empty { min-height: 0; margin: 0; }
+
+
+/* ---------- 특징 ---------- */
+.features {
+    grid-area: features;
+    display: grid;
+    gap: 10px;
+}
+.feature {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 12px 14px;
+    border-radius: var(--r-md);
+    background: var(--surface-1);
+    border: 1px solid var(--line);
+}
+.feature-icon {
+    display: grid;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    flex: none;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    color: var(--accent);
+}
+.feature-icon .icon { width: 19px; height: 19px; }
+.feature div { display: flex; flex-direction: column; min-width: 0; }
+.feature strong { font-size: 14px; }
+.feature span { color: var(--text-2); font-size: 13px; }
+
+.landing-foot {
+    padding: 8px 20px calc(20px + env(safe-area-inset-bottom));
+    color: var(--text-3);
+    font-size: 12px;
+    text-align: center;
+}
+
+/* ---------- 화면 크기별 ---------- */
+@media (max-width: 599px) {
+    .action-card { padding: 20px; }
+    .join-input { font-size: 18px; letter-spacing: 0.16em; }
+}
+
+@media (min-width: 600px) and (max-width: 959px) {
+    .landing { justify-items: center; text-align: center; }
+    .hero-text { margin-left: auto; margin-right: auto; }
+    .action-card { text-align: left; }
+    .features { grid-template-columns: repeat(3, 1fr); width: 100%; }
+    .feature { flex-direction: column; text-align: center; padding: 16px 12px; }
+}
+
+@media (min-width: 960px) {
+    .landing {
+        grid-template-columns: minmax(0, 1.1fr) minmax(380px, 440px);
+        grid-template-areas: "hero card" "features card";
+        align-content: center;
+        align-items: center;
+        column-gap: clamp(40px, 6vw, 96px);
+        row-gap: 36px;
+        padding-top: 24px;
+        padding-bottom: 48px;
+    }
+    .hero { align-self: end; }
+    .features { align-self: start; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .feature { flex-direction: column; align-items: flex-start; padding: 16px; }
+    .action-card { justify-self: end; padding: 28px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .landing { animation: none; }
+    .hero-eyebrow .eq i { animation: none; transform: scaleY(0.6); }
+}

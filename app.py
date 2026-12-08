@@ -337,6 +337,9 @@ def client_view(room):
         },
         "load_error": room["load_error"],
         "is_loading": room["loading_count"] > 0,
+        # 화면에서 '곡 받는 중'과 '오토믹스 만드는 중'을 구분해 보여 주려고 (오토믹스 작업도 loading_count 에 들어감)
+        "loading_count": room["loading_count"],
+        "mixing": bool(room.get("mix_worker_active")),
         "pending": [{"id": t["uid"], "title": t["title"], "duration": t["duration"],
                      "downloading": t.get("downloading", False)} for t in room.get("pending", [])],
         "playlist_status": room.get("playlist_status"),
@@ -867,7 +870,8 @@ def landing_error(message, status=409, code=""):
 def landing():
     notice = request.args.get("notice")
     message = idle_message() if notice == "idle" else NOTICES.get(notice)
-    return render_template("landing.html", join_error=message)
+    # 방이 끝났다·나왔다는 안내는 오류가 아니라 알림으로 보여 준다
+    return render_template("landing.html", notice=message)
 
 
 @app.route("/host")
