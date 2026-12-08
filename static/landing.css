@@ -21,7 +21,7 @@ body.landing-page {
         var(--bg);
 }
 
-.landing-top, .landing, .landing-foot { position: relative; z-index: 1; }
+.landing-top, .landing { position: relative; z-index: 1; }
 
 .landing-top {
     display: flex;
@@ -40,7 +40,7 @@ body.landing-page {
     display: grid;
     place-items: center;
     width: 100%;
-    padding: 16px max(20px, env(safe-area-inset-right)) 32px max(20px, env(safe-area-inset-left));
+    padding: 16px max(20px, env(safe-area-inset-right)) calc(48px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
     animation: rise 0.6s var(--ease);
 }
 @keyframes rise { from { opacity: 0; transform: translateY(16px); } }
@@ -102,13 +102,6 @@ body.landing-page {
 .join-btn { padding: 0 20px; }
 .join-state { min-height: 18px; margin-top: -6px; color: var(--accent); font-size: 13px; text-align: center; }
 .join-state:empty { min-height: 0; margin: 0; }
-
-.landing-foot {
-    padding: 8px 20px calc(20px + env(safe-area-inset-bottom));
-    color: var(--text-3);
-    font-size: 12px;
-    text-align: center;
-}
 
 /* ---------- 화면 크기별 ---------- */
 @media (max-width: 599px) {

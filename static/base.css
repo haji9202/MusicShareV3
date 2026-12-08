@@ -179,8 +179,8 @@ ul[role="list"], ol[role="list"] { list-style: none; }
 
 .btn-primary { background: var(--accent); color: var(--on-accent); }
 .btn-primary:not(:disabled):hover { background: var(--accent-strong); }
-.btn-light { background: #fff; color: #0b0b0c; }
-.btn-light:not(:disabled):hover { background: #ececec; }
+.btn-light { background: #d9d9de; color: #0b0b0c; }
+.btn-light:not(:disabled):hover { background: #e6e6ea; }
 .btn-ghost { background: var(--surface-2); color: var(--text); }
 .btn-ghost:not(:disabled):hover { background: var(--surface-3); }
 .btn-outline { border-color: var(--line-strong); color: var(--text); }
