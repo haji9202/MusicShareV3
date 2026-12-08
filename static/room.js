@@ -13,6 +13,7 @@ const volumeBar        = document.getElementById("volumeBar");
 const loadBtn          = document.getElementById("loadBtn");
 const automixBtn       = document.getElementById("automixBtn");
 const playlistEl       = document.getElementById("playlist");
+const playlistStatusEl = document.getElementById("playlistStatus");
 const trackCountEl     = document.getElementById("trackCount");
 const loadingOverlay   = document.getElementById("loadingOverlay");
 const clickHint        = document.getElementById("clickHint");
@@ -54,6 +55,7 @@ let muted       = false;
 // === Dynamic gradient colors ===
 let currentArtwork = null;
 let lastPlaylistKey = null;
+let playlistDrag = null;   // 드래그 중에는 폴링으로 목록을 다시 그리지 않는다
 const placeholder = albumArtEl.firstElementChild.cloneNode(true);
 
 // === ROLE-based UI ===
@@ -194,8 +196,10 @@ async function updateGradientBackground(thumbnailUrl) {
 
 // === Playlist View ===
 function updatePlaylistView(state) {
-    if (!playlistEl || !state.playlist) return;
-    const key = JSON.stringify([state.playlist, state.current_file, state.track_meta]);
+    if (!playlistEl || !state.playlist || playlistDrag) return;
+    const pending = state.pending || [];
+    if (playlistStatusEl) playlistStatusEl.textContent = state.playlist_status || "";
+    const key = JSON.stringify([state.playlist, state.current_file, state.track_meta, pending]);
     if (key === lastPlaylistKey) return;
     lastPlaylistKey = key;
     playlistEl.innerHTML = "";
@@ -204,7 +208,7 @@ function updatePlaylistView(state) {
     const current = state.current_file;
     const meta    = state.track_meta || {};
 
-    if (list.length === 0) {
+    if (list.length === 0 && pending.length === 0) {
         const empty = document.createElement("li");
         empty.className = "playlist-empty";
         empty.textContent = ROLE === "host" ? "트랙이 없습니다. YouTube URL을 추가해보세요." : "호스트가 곡을 추가하면 이곳에 표시됩니다.";
@@ -212,7 +216,7 @@ function updatePlaylistView(state) {
     }
 
     if (trackCountEl) {
-        trackCountEl.textContent = `${list.length}곡`;
+        trackCountEl.textContent = `${list.length}곡` + (pending.length ? ` · 대기 ${pending.length}곡` : "");
     }
 
     list.forEach((path, idx) => {
@@ -225,7 +229,9 @@ function updatePlaylistView(state) {
         const thumb    = m.thumbnail || "";
         const duration = m.duration || 0;
 
+        li.dataset.path = path;
         li.innerHTML = `
+            ${ROLE === "host" ? `<button class="pl-handle" aria-label="${escAttr(title)} 순서 끌어서 바꾸기" title="끌어서 순서 바꾸기" tabindex="-1"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M9 4a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm6 0a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM9 10a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm6 0a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM9 16a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm6 0a2 2 0 1 1 0 4 2 2 0 0 1 0-4z"/></svg></button>` : ""}
             <span class="pl-index">${idx + 1}</span>
             <div class="pl-playing-bars">
                 <div class="pl-bar"></div>
@@ -240,6 +246,10 @@ function updatePlaylistView(state) {
                 <div class="pl-artist">${escHtml(artist)}</div>
             </div>
             <span class="pl-duration">${duration ? formatTime(duration) : ""}</span>
+            ${ROLE === "host" ? `<span class="pl-order">
+                <button class="pl-up" aria-label="${escAttr(title)} 위로" title="위로" ${idx === 0 ? "disabled" : ""}><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z"/></svg></button>
+                <button class="pl-down" aria-label="${escAttr(title)} 아래로" title="아래로" ${idx === list.length - 1 ? "disabled" : ""}><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"/></svg></button>
+            </span>` : ""}
             ${ROLE === "host" ? `<button class="pl-remove" title="곡 삭제">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
             </button>` : ""}
@@ -250,7 +260,7 @@ function updatePlaylistView(state) {
             li.tabIndex = 0;
             const select = () => playbackCommand("set_state", {current_file: path, position: 0, is_playing: true});
             li.addEventListener("click", (e) => {
-                if (e.target.closest(".pl-remove")) return;
+                if (e.target.closest(".pl-remove, .pl-order, .pl-handle")) return;
                 select();
             });
             li.addEventListener("keydown", e => {
@@ -259,6 +269,9 @@ function updatePlaylistView(state) {
                     select();
                 }
             });
+            li.querySelector(".pl-up").addEventListener("click", () => moveTrack(path, idx - 1));
+            li.querySelector(".pl-down").addEventListener("click", () => moveTrack(path, idx + 1));
+            li.querySelector(".pl-handle").addEventListener("pointerdown", e => startPlaylistDrag(e, li, path));
             li.querySelector(".pl-remove").addEventListener("click", (e) => {
                 e.stopPropagation();
                 playbackCommand("remove_from_playlist", {path, delete_file: true});
@@ -268,8 +281,93 @@ function updatePlaylistView(state) {
         playlistEl.appendChild(li);
     });
 
+    // 플레이리스트 링크에서 온, 아직 받지 않은 곡 (제목만 먼저 보임)
+    pending.forEach((t, i) => {
+        const li = document.createElement("li");
+        li.className = "playlist-item is-pending" + (t.downloading ? " is-downloading" : "");
+        li.innerHTML = `
+            <span class="pl-index">${list.length + i + 1}</span>
+            <div class="pl-thumb"></div>
+            <div class="pl-info">
+                <div class="pl-title">${escHtml(t.title)}</div>
+                <div class="pl-artist">${t.downloading ? "받는 중…" : "대기"}</div>
+            </div>
+            <span class="pl-duration">${t.duration ? formatTime(t.duration) : ""}</span>
+            ${ROLE === "host" ? `<button class="pl-remove" title="목록에서 빼기" aria-label="${escAttr(t.title)} 목록에서 빼기">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+            </button>` : ""}
+        `;
+        if (ROLE === "host") {
+            li.querySelector(".pl-remove").addEventListener("click", () =>
+                postRoom("remove_pending", {id: t.id}).then(refreshState).catch(showError));
+        }
+        playlistEl.appendChild(li);
+    });
+
     // Update now-playing hero
     updateNowPlaying(state);
+}
+
+// === 플레이리스트 순서 바꾸기 (호스트) ===
+function moveTrack(path, index) {
+    lastPlaylistKey = null;          // 서버 결과로 다시 그리기
+    return playbackCommand("move", {path, index});
+}
+
+// 손잡이를 끌어 순서 변경. 포인터 이벤트라 마우스·터치·펜 모두 같은 코드로 동작한다.
+// 끄는 동안 줄(li)을 실제로 옮기므로 포인터 캡처 대신 document 에서 이동·놓기를 받는다
+// (요소를 옮기면 캡처가 풀려 놓기 이벤트를 놓친다).
+function startPlaylistDrag(e, li, path) {
+    if (e.button > 0 || playlistDrag) return;
+    e.preventDefault();
+    const rows = () => [...playlistEl.querySelectorAll(".playlist-item:not(.is-pending)")];
+    const scroller = playlistEl.closest(".main-content") || document.scrollingElement;
+    const from = rows().indexOf(li);
+    const pointerId = e.pointerId;
+    let lastY = e.clientY;
+    playlistDrag = {path};
+    li.classList.add("is-dragging");
+
+    const place = () => {
+        for (const other of rows()) {
+            if (other === li) continue;
+            const r = other.getBoundingClientRect();
+            if (lastY >= r.top && lastY <= r.bottom) {
+                if (lastY < r.top + r.height / 2) other.before(li);
+                else other.after(li);
+                break;
+            }
+        }
+    };
+    // 스크롤 영역 위·아래 끝 근처로 끌면 스크롤
+    const autoScroll = () => {
+        const box = scroller.getBoundingClientRect();
+        const top = Math.max(box.top, 0), bottom = Math.min(box.bottom, window.innerHeight);
+        const dy = lastY < top + 48 ? -12 : lastY > bottom - 48 ? 12 : 0;
+        if (dy) { scroller.scrollBy(0, dy); place(); }
+    };
+    const scrollTimer = setInterval(autoScroll, 30);
+    const onMove = ev => {
+        if (ev.pointerId !== pointerId) return;
+        ev.preventDefault();
+        lastY = ev.clientY;
+        place();
+    };
+    const finish = ev => {
+        if (ev.pointerId !== pointerId) return;
+        document.removeEventListener("pointermove", onMove);
+        document.removeEventListener("pointerup", finish);
+        document.removeEventListener("pointercancel", finish);
+        clearInterval(scrollTimer);
+        li.classList.remove("is-dragging");
+        playlistDrag = null;
+        const to = rows().indexOf(li);
+        if (ev.type === "pointerup" && to !== from) moveTrack(path, to);
+        else { lastPlaylistKey = null; if (lastState) updatePlaylistView(lastState); }   // 취소면 원래대로
+    };
+    document.addEventListener("pointermove", onMove, {passive: false});
+    document.addEventListener("pointerup", finish);
+    document.addEventListener("pointercancel", finish);
 }
 
 function escHtml(s) {

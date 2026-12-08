@@ -7,6 +7,7 @@ import copy
 import re
 import json
 from pathlib import Path
+from urllib.parse import urlsplit, parse_qs
 from threading import Lock, Thread
 
 from flask import (
@@ -14,7 +15,7 @@ from flask import (
     session, redirect, url_for
 )
 
-from audio_download import COVER_TYPES, download_track
+from audio_download import COVER_TYPES, VIDEO_ID, download_track, list_playlist
 from automix import automix_make_next_track
 
 app = Flask(__name__)
@@ -44,6 +45,8 @@ ORPHAN_AGE = 60.0     # 방이 없는 data 폴더는 이 시간이 지나면 지
 IDLE_LIMIT = float(os.environ.get("MUSICSHARE_IDLE_MINUTES", "30")) * 60
 ENDED_REASONS = {}    # 지운 방 코드 -> (이유, 시각). 열려 있던 화면에 왜 닫혔는지 알려 주는 용도
 PAGES = {}            # ip -> {"client": 탭 ID 또는 None(입장 직후 예약), "room": 코드, "seen": 시각}
+# 플레이리스트 링크 한 번에 넣는 최대 곡 수 (긴 목록은 앞에서부터 이만큼만)
+PLAYLIST_LIMIT = max(1, int(os.environ.get("MUSICSHARE_PLAYLIST_LIMIT", "50")))
 DUET_LOCK = Lock()   # 듀엣 믹스는 GPU를 많이 써서 한 번에 하나씩
 
 # 듀엣 스튜디오(추가 기능) 실시간 믹스 설정 기본값. 호스트가 바꾸면 게스트도 같은 값으로 섞는다.
@@ -112,7 +115,7 @@ def sweep_rooms(now=None):
     now = now or time.time()
     with ROOM_LOCK:
         for r in ROOMS.values():
-            if r.get("is_playing") or r.get("loading_count", 0) > 0:
+            if r.get("is_playing") or r.get("loading_count", 0) > 0 or r.get("pending"):
                 r["last_active"] = now
         expired = [c for c, r in ROOMS.items() if now - r.get("host_seen", now) > HOST_GRACE]
         idle = [c for c, r in ROOMS.items()
@@ -215,10 +218,15 @@ def create_room(host_ip=None):
             "track_meta": {},
             "load_error": None,
             "loading_count": 0,
+            "pending": [],                     # 플레이리스트에서 받을 차례를 기다리는 곡 (제목·ID 만)
+            "pending_worker": False,
+            "playlist_status": None,
+            "playlist_note": None,             # 상한·건너뜀 안내 (받는 동안 진행 표시 뒤에 붙음)
             "automix_enabled": False,
             "mix_map": {},
             "mix_queue": [],
             "mix_worker_active": False,
+            "automix_original": {},            # 오토믹스 B' 경로 -> 원래 B {"path","meta"} (순서가 바뀌면 되돌림)
             "duet_status": None,
             "stems": {},                       # 스튜디오 듀엣 스템 파일 이름 -> 경로
             "studio": dict(STUDIO_DEFAULT),
@@ -329,6 +337,9 @@ def client_view(room):
         },
         "load_error": room["load_error"],
         "is_loading": room["loading_count"] > 0,
+        "pending": [{"id": t["uid"], "title": t["title"], "duration": t["duration"],
+                     "downloading": t.get("downloading", False)} for t in room.get("pending", [])],
+        "playlist_status": room.get("playlist_status"),
         "automix_enabled": room["automix_enabled"],
         "mix_map": {
             b(k): {**v, "next": b(v.get("next"))}
@@ -377,15 +388,15 @@ def automix_replace_next(code, fileA, fileB):
         }
         replaced["ok"] = True
         meta = room["track_meta"].pop(fileB)
-        meta["duration"] = res["duration"]
-        room["track_meta"][newB_path] = meta
+        # 원곡 B 는 보관: 나중에 순서가 바뀌어 A 뒤가 아니게 되면 B' (A 끝부분이 섞인 파일) 대신 되돌린다
+        room["automix_original"][newB_path] = {"path": fileB, "meta": dict(meta)}
+        room["track_meta"][newB_path] = {**meta, "duration": res["duration"]}
         return {"playlist": pl, "mix_map": mix_map}
 
     mutate_room(code, fn)
 
-    # 사용되지 않는 쪽 파일 정리
-    stale = fileB if replaced["ok"] else newB_path
-    remove_files_later([stale])
+    if not replaced["ok"]:                 # 쓰이지 않은 믹스 파일 정리
+        remove_files_later([newB_path])
 
 
 def queue_mix(room, fileB):
@@ -431,6 +442,13 @@ def append_track(room, path, metadata):
     return changes
 
 
+def add_downloaded(room, file_path, metadata):
+    changes = append_track(room, file_path, metadata)
+    if room["automix_enabled"] and room["playlist"]:
+        queue_mix(room, file_path)
+    return changes
+
+
 def load_worker(code, url):
     try:
         file_path, metadata = download_track(url, os.path.join(DATA_DIR, code), f"track_{uuid.uuid4().hex[:8]}")
@@ -442,12 +460,172 @@ def load_worker(code, url):
 
     def fn(room):
         room["loading_count"] = max(0, room["loading_count"] - 1)
-        changes = append_track(room, file_path, metadata)
-        if room["automix_enabled"] and room["playlist"]:
-            queue_mix(room, file_path)
-        return changes
+        return add_downloaded(room, file_path, metadata)
 
     mutate_room(code, fn)
+
+
+# ============================
+# 플레이리스트 링크 → 곡 목록 (제목·ID 먼저, 다운로드는 한 곡씩 순서대로)
+# ============================
+
+YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
+LIST_ID = re.compile(r"[A-Za-z0-9_-]{2,64}")
+# 로그인한 본인만 볼 수 있는 목록: 나중에 볼 동영상(WL)·좋아요(LL, 유튜브 뮤직 LM)·내 믹스(RDMM…)
+PRIVATE_LISTS = ("WL", "LL", "LM")
+PRIVATE_LIST_MESSAGE = ("'나중에 볼 동영상'·'좋아요'·'내 믹스' 같은 본인 목록은 유튜브 로그인이 필요해서 "
+                        "가져올 수 없어요. 공개(또는 일부 공개) 재생목록이나 추천 믹스 링크를 넣어 주세요.")
+
+
+def youtube_playlist(url):
+    """유튜브 링크에 목록(list=)이 있으면 {"list": 목록 ID, "video": 함께 있는 영상 ID 또는 None}.
+    watch?v=X&list=Y 처럼 둘 다 있으면 목록을 우선한다 (추천 믹스 RD… 도 목록 전체)."""
+    try:
+        parts = urlsplit(str(url).strip())
+    except ValueError:
+        return None
+    host = (parts.hostname or "").lower()
+    if parts.scheme not in ("http", "https") or host not in YOUTUBE_HOSTS:
+        return None
+    query = parse_qs(parts.query)
+    pid = (query.get("list") or [""])[0]
+    if not LIST_ID.fullmatch(pid):
+        return None
+    video = (query.get("v") or [""])[0] if host != "youtu.be" else parts.path.strip("/")
+    return {"list": pid, "video": video if VIDEO_ID.fullmatch(video or "") else None}
+
+
+def is_private_list(pid):
+    return pid in PRIVATE_LISTS or pid.startswith("RDMM")
+
+
+def mix_seed(pid):
+    """추천 믹스 ID 에 들어 있는 시작 영상 ID (RD<영상>, 유튜브 뮤직 RDAMVM<영상>).
+    앨범·라디오(RDCLAK…, RDTMAK…)·채널 믹스(RDEM…, RDGMEM…) 등은 영상 ID 가 아니다."""
+    if pid.startswith(("RDCLAK", "RDTMAK", "RDEM", "RDGMEM", "RDQM", "RDMM")):
+        return None
+    for prefix in ("RDAMVM", "RD"):
+        rest = pid[len(prefix):]
+        if pid.startswith(prefix) and VIDEO_ID.fullmatch(rest):
+            return rest
+    return None
+
+
+def playlist_sources(pid, video=None):
+    """yt-dlp 에 넘길 주소 후보. 추천 믹스는 playlist?list= 로 열면 유튜브가 거부하므로
+    (This playlist type is unviewable) 시작 영상과 함께 watch?v=…&list=… 로 연다."""
+    urls = []
+    if pid.startswith("RD"):
+        seed = video or mix_seed(pid)
+        if seed:
+            urls.append(f"https://www.youtube.com/watch?v={seed}&list={pid}")
+    urls.append(f"https://www.youtube.com/playlist?list={pid}")
+    return urls
+
+
+def _with_note(room, msg):
+    note = room.get("playlist_note")
+    return f"{msg} · {note}" if note else msg
+
+
+def playlist_worker(code, pid, video=None):
+    """목록(제목·ID)만 먼저 받아 대기 곡으로 넣고, 다운로드 워커를 깨운다."""
+    is_mix = pid.startswith("RD")
+    listing = None
+    for source in playlist_sources(pid, video):
+        try:
+            listing = list_playlist(source, PLAYLIST_LIMIT)
+            break
+        except Exception as e:
+            print("PLAYLIST ERROR:", source, e)
+    if listing is None:
+        update_room(code, load_error=(
+            "추천 믹스를 가져오지 못했습니다. 믹스 안의 곡 링크(watch?v=…&list=RD…)로 다시 넣어 주세요."
+            if is_mix else "플레이리스트를 가져오지 못했습니다. 공개(또는 일부 공개) 목록인지 확인해 주세요."))
+        change_loading(code, -1)
+        return
+    title, tracks, skipped, total = listing
+
+    start = []
+
+    def fn(room):
+        room["loading_count"] = max(0, room["loading_count"] - 1)
+        if not tracks:
+            return {"load_error": "플레이리스트에 받을 수 있는 곡이 없습니다 (비공개·삭제된 영상만 있음)."}
+        room["pending"] = room["pending"] + [
+            {**t, "uid": uuid.uuid4().hex[:10]} for t in tracks]
+        notes = []
+        if is_mix:                       # 추천 믹스는 끝이 없어서 전체 곡 수 대신 상한만 안내
+            if len(tracks) >= PLAYLIST_LIMIT:
+                notes.append(f"추천 믹스는 앞에서부터 {PLAYLIST_LIMIT}곡까지만")
+        elif total > len(tracks) + skipped:
+            notes.append(f"전체 {total}곡 중 앞에서부터 {PLAYLIST_LIMIT}곡까지만")
+        if skipped:
+            notes.append(f"비공개·삭제·긴 영상 {skipped}곡 건너뜀")
+        room["playlist_note"] = " · ".join(notes) or None
+        kind = "추천 믹스 " if is_mix else ""
+        room["playlist_status"] = _with_note(room, f"{kind}'{title}' {len(tracks)}곡을 목록에 넣었어요")
+        if not room["pending_worker"]:
+            room["pending_worker"] = True
+            start.append(True)
+        return {}
+
+    mutate_room(code, fn)
+    if start:
+        pending_worker(code)
+
+
+def pending_worker(code):
+    """대기 곡을 앞에서부터 한 곡씩 받아 플레이리스트로 옮긴다. 방이 사라지면 멈춘다."""
+    failed = 0
+    while True:
+        job = {}
+
+        def take(room):
+            if not room["pending"]:
+                room["pending_worker"] = False
+                return None
+            item = room["pending"][0]
+            item["downloading"] = True
+            job.update(item)
+            # 남은 곡 수는 목록 머리의 '대기 N곡' 에 (호스트가 빼면 바로 바뀌도록)
+            room["playlist_status"] = _with_note(room, "플레이리스트 곡 받는 중")
+            return {}
+
+        if mutate_room(code, take) is None or not job:
+            break
+        try:
+            file_path, metadata = download_track(
+                f"https://www.youtube.com/watch?v={job['id']}",
+                os.path.join(DATA_DIR, code), f"track_{uuid.uuid4().hex[:8]}")
+        except Exception as e:
+            print("PLAYLIST TRACK ERROR:", job["id"], e)
+            file_path = None
+            failed += 1
+
+        cancelled = []
+
+        def finish(room):
+            still = any(t["uid"] == job["uid"] for t in room["pending"])
+            room["pending"] = [t for t in room["pending"] if t["uid"] != job["uid"]]
+            if not file_path:
+                return {}
+            if not still:                       # 받는 동안 호스트가 목록에서 지움
+                cancelled.append(file_path)
+                return {}
+            return add_downloaded(room, file_path, metadata)
+
+        if mutate_room(code, finish) is None:
+            cancelled.extend([file_path] if file_path else [])
+        if cancelled:
+            remove_files_later(cancelled + ([metadata["cover"]] if metadata.get("cover") else []))
+
+    def done(room):
+        msg = "플레이리스트 곡을 다 받았어요" + (f" · 받지 못한 곡 {failed}곡" if failed else "")
+        room["playlist_status"] = _with_note(room, msg)
+        room["playlist_note"] = None
+
+    mutate_room(code, done)
 
 
 # ============================
@@ -950,6 +1128,88 @@ def api_set_state(code):
 
 
 # ============================
+# 플레이리스트 순서 변경 (호스트)
+# ============================
+
+def reorder_playlist(room, new_pl):
+    """ROOM_LOCK 안에서. new_pl 은 지금 플레이리스트의 순서만 바꾼 것.
+    오토믹스 전환(A→B')은 B' 가 여전히 A 바로 뒤일 때만 유지하고, 끊어지면 B' 를 원곡 B 로 되돌린다.
+    새로 이웃이 된 곡들은 (오토믹스가 켜져 있으면) 다시 믹스를 준비하고, 지금 곡의 다음 곡을 먼저 한다.
+    반환: 더 이상 쓰지 않는 B' 파일 목록."""
+    old = room["playlist"]
+    old_pairs = set(zip(old, old[1:]))
+    pl = list(new_pl)
+    mix_map = dict(room.get("mix_map", {}))
+    originals = room.setdefault("automix_original", {})
+    cur = room["current_file"]
+    stale = []
+    changed = True
+    while changed:                       # B' 를 되돌리면 B' 에서 출발하던 전환도 끊기므로 반복
+        changed = False
+        pairs = set(zip(pl, pl[1:]))
+        for a, t in list(mix_map.items()):
+            b = t.get("next")
+            if a in pl and (a, b) in pairs:
+                continue
+            del mix_map[a]
+            changed = True
+            original = originals.get(b)
+            if original and b in pl and b != cur:    # 재생 중인 B' 는 그대로 둔다
+                del originals[b]
+                pl[pl.index(b)] = original["path"]
+                room["track_meta"][original["path"]] = original["meta"]
+                room["track_meta"].pop(b, None)
+                stale.append(b)
+    room["playlist"] = pl
+    room["mix_map"] = mix_map
+
+    if room["automix_enabled"]:
+        fresh = [b for a, b in zip(pl, pl[1:]) if (a, b) not in old_pairs and a not in mix_map]
+        if cur in pl and pl.index(cur) + 1 < len(pl) and pl[pl.index(cur) + 1] in fresh:
+            nxt = pl[pl.index(cur) + 1]
+            fresh.remove(nxt)
+            fresh.insert(0, nxt)
+        if fresh:
+            room["mix_queue"] = fresh + [x for x in room["mix_queue"] if x not in fresh]
+            queue_mix(room, fresh[0])
+    return stale
+
+
+@app.route("/api/move/<code>", methods=["POST"])
+def api_move(code):
+    """곡 하나를 플레이리스트의 index 위치로 옮긴다 (드래그 앤 드롭, ▲▼ 버튼)."""
+    if not is_host(code):
+        return jsonify({"error": "host only"}), 403
+    data = request.json or {}
+    name = os.path.basename(str(data.get("path") or ""))
+    try:
+        index = int(data.get("index"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "bad index"}), 400
+    result = {"stale": []}
+
+    def fn(room):
+        pl = room["playlist"]
+        src = next((p for p in pl if os.path.basename(p) == name), None)
+        if src is None:
+            result["error"] = "목록에 없는 곡입니다. 화면을 새로 고쳐 주세요."
+            return {}
+        new_pl = [p for p in pl if p != src]
+        new_pl.insert(max(0, min(index, len(new_pl))), src)
+        if new_pl != pl:
+            result["stale"] = reorder_playlist(room, new_pl)
+        return {"playlist": room["playlist"]}
+
+    if mutate_room(code, fn) is None:
+        return jsonify({"error": "no room"}), 404
+    if result.get("error"):
+        return jsonify({"error": result["error"]}), 409
+    if result["stale"]:
+        remove_files_later(result["stale"])
+    return jsonify({"ok": True})
+
+
+# ============================
 # LOAD API
 # ============================
 
@@ -965,10 +1225,37 @@ def api_load(code):
     if not get_room(code):
         return jsonify({"error": "no room"}), 404
 
+    found = youtube_playlist(url)
+    if found and is_private_list(found["list"]):
+        if not found["video"]:
+            return jsonify({"error": PRIVATE_LIST_MESSAGE}), 400
+        # 본인 목록에 딸린 곡 링크면 그 한 곡만 넣고 이유를 알려 준다
+        update_room(code, playlist_status="본인 목록(로그인 필요)은 가져올 수 없어서 이 곡만 넣었어요")
+        url, found = f"https://www.youtube.com/watch?v={found['video']}", None
+
     update_room(code, load_error=None)
     change_loading(code, +1)
-    run_async(load_worker, code, url)
+    if found:
+        run_async(playlist_worker, code, found["list"], found["video"])
+    else:
+        run_async(load_worker, code, url)
 
+    return jsonify({"ok": True, "playlist": bool(found)})
+
+
+@app.route("/api/remove_pending/<code>", methods=["POST"])
+def api_remove_pending(code):
+    """아직 받지 않은(또는 받는 중인) 플레이리스트 곡을 목록에서 뺀다."""
+    if not is_host(code):
+        return jsonify({"error": "host only"}), 403
+    uid = str((request.json or {}).get("id") or "")
+
+    def fn(room):
+        room["pending"] = [t for t in room["pending"] if t["uid"] != uid]
+        return {}
+
+    if mutate_room(code, fn) is None:
+        return jsonify({"error": "no room"}), 404
     return jsonify({"ok": True})
 
 
@@ -1133,6 +1420,9 @@ def api_remove_from_playlist(code):
             return {}
         removed_paths.extend(removed)
         for p in removed:
+            original = room.get("automix_original", {}).pop(p, None)
+            if original:
+                removed_paths.append(original["path"])
             meta = room["track_meta"].pop(p, {})
             if meta.get("cover"):
                 removed_paths.append(meta["cover"])
