@@ -16,6 +16,10 @@
     <div id="bgGradientNext" class="ambient-layer"></div>
 </div>
 
+{#
+  배치: 왼쪽 재생목록 / 가운데 지금 재생 중 / 오른쪽 듀엣. 크기는 화면 해상도와 상관없이 고정.
+  1199px 이하는 옆 패널 두 개를 탭으로 바꿔 보여 주고, 899px 이하는 위에서 아래로 한 줄.
+#}
 <div class="app">
     <header class="topbar" id="topbar">
         <div class="brand">
@@ -56,7 +60,7 @@
     </div>
 
     <main class="stage">
-        <!-- 지금 재생 중 -->
+        <!-- 가운데: 지금 재생 중 -->
         <section class="now" id="nowSection" aria-label="지금 재생 중">
             <div class="now-art-wrap">
                 <div id="albumArt" class="now-art is-empty">
@@ -121,22 +125,40 @@
                     <span id="automixChip" class="chip chip-accent" hidden>
                         <svg class="icon" aria-hidden="true"><use href="#i-wave"/></svg>오토믹스
                     </span>
+                    <button id="duetChip" type="button" class="chip chip-duet" hidden title="듀엣 조작 보기">
+                        <svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg>듀엣 재생 중
+                    </button>
                 </div>
-
-                <div id="studioMeter" class="studio-meter" hidden></div>
             </div>
         </section>
 
-        <!-- 재생목록 -->
-        <section class="queue" aria-labelledby="queueTitle">
+        <!-- 1199px 이하: 옆 패널 고르기 -->
+        <div class="side-tabs" role="tablist" aria-label="패널 고르기">
+            <button id="tabQueue" type="button" class="side-tab" role="tab" data-side="queue"
+                    aria-controls="queuePanel" aria-selected="true">
+                재생목록<span id="tabCount" class="tab-count"></span>
+            </button>
+            <button id="tabDuet" type="button" class="side-tab" role="tab" data-side="duet"
+                    aria-controls="duetPanel" aria-selected="false" tabindex="-1">
+                듀엣<span class="tab-dot" aria-hidden="true"></span>
+            </button>
+        </div>
+
+        <!-- 왼쪽: 재생목록 -->
+        <section class="panel queue" id="queuePanel" aria-labelledby="queueTitle">
             <div class="queue-top">
+                <div class="panel-head">
+                    <h2 id="queueTitle" class="panel-title">재생목록</h2>
+                    <span id="trackCount" class="panel-meta">0곡</span>
+                </div>
+
                 {% if host %}
                 <form id="addForm" class="add-bar" autocomplete="off">
                     <div class="add-field">
                         <svg class="icon add-icon" aria-hidden="true"><use href="#i-link"/></svg>
                         <input id="url" class="add-input" type="url" inputmode="url" enterkeyhint="go"
                                aria-label="곡 URL" aria-describedby="urlHint"
-                               placeholder="YouTube 곡 또는 플레이리스트 링크">
+                               placeholder="YouTube 링크 붙여 넣기">
                         <button id="pasteBtn" type="button" class="icon-btn icon-btn-sm" title="클립보드의 링크 붙여넣기"
                                 aria-label="클립보드의 링크 붙여넣기" hidden>
                             <svg class="icon" aria-hidden="true"><use href="#i-paste"/></svg>
@@ -156,20 +178,11 @@
                         <span>오토믹스</span>
                         <span class="switch-track" aria-hidden="true"></span>
                     </button>
-                    <button id="extraBtn" type="button" class="btn btn-ghost btn-sm" aria-controls="extraPanel"
-                            aria-expanded="false">
-                        <svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg>듀엣 스튜디오
-                    </button>
                     <span id="taskChip" class="task-chip" role="status" hidden>
                         <span class="spinner" aria-hidden="true"></span><span class="task-text"></span>
                     </span>
                 </div>
                 {% endif %}
-
-                <div class="queue-head">
-                    <h2 id="queueTitle" class="queue-title">재생목록</h2>
-                    <span id="trackCount" class="queue-count">0곡</span>
-                </div>
                 <p id="playlistStatus" class="queue-status" role="status"></p>
             </div>
 
@@ -177,10 +190,30 @@
                 <ul id="playlist" class="tracks" role="list"></ul>
             </div>
         </section>
+
+        <!-- 오른쪽: 듀엣 -->
+        <aside class="panel duet-side" id="duetPanel" aria-labelledby="duetTitle">
+            <div class="panel-head">
+                <h2 id="duetTitle" class="panel-title">듀엣</h2>
+                <span class="panel-meta">두 버전을 왼쪽 · 오른쪽 귀로</span>
+            </div>
+            <div class="duet-scroll">
+                {% include "duet_controls.html" %}
+                {% if host %}
+                {% include "duet_panel.html" %}
+                {% else %}
+                <div class="duet-empty">
+                    <span class="empty-icon"><svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg></span>
+                    <strong>듀엣 곡을 기다리는 중</strong>
+                    <p>호스트가 듀엣 곡을 틀면, 왼쪽·오른쪽 귀에 어떤 버전이 들리는지 여기서 보여 줘요.</p>
+                </div>
+                {% endif %}
+            </div>
+        </aside>
     </main>
 </div>
 
-<!-- 휴대폰·태블릿: 재생 화면이 위로 지나가면 아래에 붙는 작은 플레이어 -->
+<!-- 휴대폰·태블릿 세로: 재생 화면이 위로 지나가면 아래에 붙는 작은 플레이어 -->
 <div id="miniPlayer" class="mini" aria-label="미니 플레이어">
     <div class="mini-progress" aria-hidden="true"><div id="miniFill" class="mini-fill"></div></div>
     <button id="miniOpen" type="button" class="mini-main" aria-label="재생 화면으로 이동">
@@ -205,8 +238,6 @@
     </button>
     {% endif %}
 </div>
-
-{% if host %}{% include "duet_panel.html" %}{% endif %}
 
 <!-- 곡 메뉴 (넓은 화면: 버튼 옆에 / 휴대폰: 아래에서 올라옴) -->
 <div id="menuBackdrop" class="menu-backdrop" hidden></div>

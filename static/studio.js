@@ -6,7 +6,7 @@
 // DUET MIX(.duet 의 kind == "lr")는 서버가 섞은 파일 없이 원곡 두 개 + 설정값(키 차이, 시간 대응표,
 // 음량 배율)만 받는다. 키 맞춤·시간 정렬은 Signalsmith Stretch(WASM, MIT) 노드가 브라우저에서 실시간으로 한다.
 //
-// room.js 가 쓰는 함수: Studio.isStudioPath, load, start, stop, tick, onState, isPanelOpen, closePanel
+// room.js 가 쓰는 함수: Studio.isStudioPath, load, start, stop, tick, onState, hideMeter, setBusy
 // (audioCtx, masterGain, currentBuffer, postRoom, refreshState, toast, ROOM_CODE, ROLE 은 room.js / 템플릿의 전역)
 
 const Studio = (() => {
@@ -32,6 +32,7 @@ const Studio = (() => {
     let settingsVersion = 0;
 
     const meterEl = document.getElementById("studioMeter");
+    const duetChip = document.getElementById("duetChip");
 
     function isStudioPath(p) {
         return !!p && String(p).endsWith(".duet");
@@ -511,10 +512,21 @@ const Studio = (() => {
         if (m.note) parts.push(m.note);
         meterParts.text.textContent = parts.join(" · ");
         meterEl.hidden = false;
+        // '지금 재생 중'의 듀엣 카드를 보이고, 이 듀엣 종류에 맞는 조작만 남긴다 (room.css)
+        const kind = man.kind === "lr" ? "mix" : "studio";
+        if (document.body.dataset.duet !== kind) {
+            document.body.dataset.duet = kind;
+            if (duetChip) duetChip.hidden = false;
+        }
     }
 
+    // 듀엣이 아닐 때 매 프레임 불린다: 바뀔 것이 있을 때만 손댄다
     function hideMeter() {
         if (meterEl && !meterEl.hidden) meterEl.hidden = true;
+        if ("duet" in document.body.dataset) {
+            delete document.body.dataset.duet;
+            if (duetChip) duetChip.hidden = true;
+        }
     }
 
     // ---------- 설정 (서버 상태) ----------
@@ -546,7 +558,7 @@ const Studio = (() => {
     }
 
     const ui = {
-        panel: $("extraPanel"), backdrop: $("extraBackdrop"), btn: $("extraBtn"), close: $("extraClose"),
+        panel: $("extraPanel"),
         mode: radios("studioMode"), duetKey: radios("duetKey"),
         same: radios("studioSame"), key: radios("studioKey"),
         swap: $("studioSwap"), both: $("studioBoth"),
@@ -604,41 +616,11 @@ const Studio = (() => {
         pendingSend = setTimeout(flushSettings, 120);
     }
 
-    // 서랍 열고 닫기. 넓은 화면은 오른쪽 서랍(뒤 화면도 계속 조작 가능), 좁은 화면은 아래 시트
-    let panelReturn = null;
-    function isPanelOpen() {
-        return !!ui.panel && !ui.panel.hidden;
-    }
-
-    function openPanel() {
-        if (!ui.panel || isPanelOpen()) return;
-        panelReturn = document.activeElement;
-        ui.panel.hidden = false;
-        ui.backdrop.hidden = false;
-        document.body.classList.add("sheet-open");
-        ui.btn.setAttribute("aria-expanded", "true");
-        ui.close.focus({ preventScroll: true });
-    }
-
-    function closePanel() {
-        if (!isPanelOpen()) return;
-        ui.panel.hidden = true;
-        ui.backdrop.hidden = true;
-        document.body.classList.remove("sheet-open");
-        ui.btn.setAttribute("aria-expanded", "false");
-        (panelReturn && document.contains(panelReturn) ? panelReturn : ui.btn).focus({ preventScroll: true });
-        panelReturn = null;
-    }
-
     function setStatus(text) {
         if (ui.status) ui.status.textContent = text;
     }
 
     if (ROLE === "host" && ui.panel) {
-        ui.btn.onclick = () => (isPanelOpen() ? closePanel() : openPanel());
-        ui.close.onclick = closePanel;
-        ui.backdrop.onclick = closePanel;
-
         ui.mode.onChange(() => sendSettings({ mode: ui.mode.value }));
         ui.duetKey.onChange(() => sendSettings({ key: ui.duetKey.value }));
         ui.swap.onclick = () => sendSettings({ swap: !settings.swap });
@@ -653,6 +635,18 @@ const Studio = (() => {
         for (const input of [ui.mainUrl, ui.subUrl]) {
             input.addEventListener("input", () => input.removeAttribute("aria-invalid"));
         }
+        // Enter: 왼쪽 칸 → 오른쪽 칸 → 만들기
+        ui.mainUrl.addEventListener("keydown", e => {
+            if (e.key !== "Enter" || e.isComposing) return;
+            e.preventDefault();
+            if (!ui.subUrl.value.trim()) ui.subUrl.focus();
+            else ui.duetBtn.click();
+        });
+        ui.subUrl.addEventListener("keydown", e => {
+            if (e.key !== "Enter" || e.isComposing) return;
+            e.preventDefault();
+            ui.duetBtn.click();
+        });
 
         async function createDuet(endpoint, options) {
             const mainUrl = ui.mainUrl.value.trim();
@@ -661,13 +655,15 @@ const Studio = (() => {
             if (missing) {
                 missing.setAttribute("aria-invalid", "true");
                 missing.focus();
-                setStatus("메인과 서브 칸에 YouTube 곡 링크를 모두 넣어 주세요");
+                setStatus("왼쪽·오른쪽 칸에 YouTube 곡 링크를 모두 넣어 주세요");
                 return;
             }
             setBusy(true);
             setStatus("요청하는 중…");
             try {
                 await postRoom(endpoint, {main_url: mainUrl, sub_url: subUrl, ...options});
+                // 진행 상황은 아래 상태 줄과 재생목록(만드는 중 줄)에 나온다
+                ui.mainUrl.value = ui.subUrl.value = "";
                 toast("듀엣 곡을 만들기 시작했어요. 다 되면 재생목록에 들어가요");
                 await refreshState();
             } catch (error) {
@@ -717,5 +713,5 @@ const Studio = (() => {
     }
 
     return { isStudioPath, load, start, stop, tick, onState, hideMeter, setBusy, computeMix,
-             exportLr, mapTime, openPanel, closePanel, isPanelOpen };
+             exportLr, mapTime };
 })();

@@ -42,6 +42,7 @@ const duetStatus       = byId("duetStatus");
 const playlistEl       = byId("playlist");
 const playlistStatusEl = byId("playlistStatus");
 const trackCountEl     = byId("trackCount");
+const tabCount         = byId("tabCount");
 const queueScroll      = byId("queueScroll");
 
 const miniPlayer       = byId("miniPlayer");
@@ -613,6 +614,7 @@ function renderQueue(state) {
     const total = list.reduce((sum, p) => sum + (meta[p]?.duration || 0), 0);
     trackCountEl.textContent = `${list.length}곡` + (total >= 60 ? ` · ${formatTotal(total)}` : "")
         + (pending.length ? ` · 대기 ${pending.length}곡` : "");
+    tabCount.textContent = list.length + pending.length ? String(list.length + pending.length) : "";
 
     if (focusKey) {
         const row = [...playlistEl.querySelectorAll(".track")].find(r => r.dataset.key === focusKey);
@@ -1582,6 +1584,39 @@ byId("miniOpen").addEventListener("click", () => {
     window.scrollTo({top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
 });
 
+// === 옆 패널 탭 (1199px 이하: 재생목록·듀엣 중 하나만 보임. 넓은 화면은 둘 다 보여서 탭이 숨는다) ===
+const sideTabs = [...document.querySelectorAll(".side-tab")];
+const wideLayout = matchMedia("(min-width: 1200px)");
+
+function setSide(side, focusTab) {
+    document.body.dataset.side = side;
+    for (const tab of sideTabs) {
+        const on = tab.dataset.side === side;
+        tab.setAttribute("aria-selected", String(on));
+        tab.tabIndex = on ? 0 : -1;
+        if (on && focusTab) tab.focus();
+    }
+}
+
+for (const tab of sideTabs) {
+    tab.addEventListener("click", () => setSide(tab.dataset.side));
+    tab.addEventListener("keydown", e => {
+        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+        e.preventDefault();
+        const i = sideTabs.indexOf(tab) + (e.key === "ArrowRight" ? 1 : -1);
+        setSide(sideTabs[(i + sideTabs.length) % sideTabs.length].dataset.side, true);
+    });
+}
+setSide("queue");
+
+// 재생 화면의 '듀엣 재생 중' → 듀엣 조작으로
+byId("duetChip").addEventListener("click", () => {
+    if (!wideLayout.matches) setSide("duet");
+    const card = byId("duetCard");
+    card.scrollIntoView({block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+    card.focus({preventScroll: true});
+});
+
 // 위쪽 막대: 내려가면 배경을 깐다
 const onScroll = () => topbar.classList.toggle("is-scrolled", window.scrollY > 4);
 window.addEventListener("scroll", onScroll, {passive: true});
@@ -1593,7 +1628,6 @@ document.addEventListener("keydown", e => {
     if (e.key === "Escape") {
         if (menuState) closeMenu(true);
         else if (!endConfirm.hidden) closeModal(endConfirm);
-        else if (!document.body.classList.contains("modal-open") && Studio.isPanelOpen?.()) Studio.closePanel();
         return;
     }
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
