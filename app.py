@@ -62,8 +62,12 @@ STUDIO_DEFAULT = {
     "chorus": False,       # 코러스 메꾸기 (2-2)
     "harmony_gain": 0.35,  # 화음 트랙 볼륨 (3-3)
     "key": "normal",       # DUET MIX 키 맞춤: normal(키 맞춤) / formant(목소리 톤 유지) / off(원키)
+    "place": "lr",         # ONE BACKING 목소리 배치: lr(메인 보컬 왼쪽·서브 보컬 오른쪽, 반주 가운데) / center
+    "vshift": 0,           # VOCAL SWAP 보컬 위치: 제안 위치에서 몇 박 옮길지 (-128 ~ 128)
 }
 STUDIO_MODES = ("stereo", "sweep", "alternate", "follow")
+VOICE_PLACES = ("lr", "center")
+VSHIFT_LIMIT = 128
 DUET_KEY_MODES = ("normal", "formant", "off")
 
 
@@ -813,6 +817,120 @@ def studio_worker(code, main_url, sub_url, same_song, key_match, harmony):
                 pass
 
 
+# ============================
+# 보컬 분리 듀엣: VOCAL SWAP(메인 보컬 + 서브 반주) / ONE BACKING(메인 원곡 + 서브 보컬)
+# 서버는 곡마다 한 번 보컬을 분리(캐시)하고 시간·키·음량 설정값만 계산한다.
+# 섞는 일은 DUET MIX 처럼 각 브라우저가 실시간으로 한다 (static/studio.js).
+# ============================
+
+VOCAL_KINDS = {
+    "swap": {"label": "VOCAL SWAP", "prefix": "vswap"},
+    "one_backing": {"label": "ONE BACKING", "prefix": "oneback"},
+}
+
+
+def song_key(video_url):
+    """youtube_video_url() 이 만든 표준 주소 → 영상 ID (보컬 분리 캐시 이름)"""
+    return video_url.rsplit("v=", 1)[-1]
+
+
+def _link_or_copy(src, dst):
+    """캐시 파일을 방 폴더로. 방이 지워질 때 캐시는 남아야 하므로 하드링크(안 되면 복사)"""
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copyfile(src, dst)
+
+
+def _signed(n):
+    return f"{n:+d}" if n else "0"
+
+
+def vocal_duet_message(kind, plan, cached):
+    reuse = " · 저장해 둔 분리 결과 사용" if cached else ""
+    if kind == "swap":
+        if plan["same_song"]:
+            how = "같은 노래 · 보컬로 싱크"
+        else:
+            bars = plan["suggested_shift"] / (4 * plan["beat"]) if plan["beat"] else 0
+            how = f"다른 노래 · 박자 맞춤 · 후렴 위치 제안({bars:+.0f}마디)"
+        key = f"보컬 {_signed(plan['vocal_shift'])}반음 ({plan['vocal_key']} → {plan['backing_key']})"
+        return f"VOCAL SWAP 완료: {how}, {key}{reuse}"
+    how = "같은 노래" if plan["same_song"] else "다른 노래 · 박자 맞춤"
+    key = f"서브 보컬 {_signed(plan['vocal_shift'])}반음 ({plan['sub_key']} → {plan['main_key']})"
+    return f"ONE BACKING 완료: {how}, {key}{reuse}"
+
+
+def vocal_duet_worker(code, kind, main_url, sub_url):
+    info = VOCAL_KINDS[kind]
+    label = info["label"]
+    prefix = f"{info['prefix']}_{uuid.uuid4().hex[:8]}"
+    room_dir = os.path.join(DATA_DIR, code)
+    sources, made = [], []
+
+    def progress(msg):
+        set_duet_status(code, f"{label}: {msg}")
+
+    try:
+        progress("메인 곡 다운로드 중")
+        main_path, main = download_track(main_url, room_dir, f"{prefix}_srcmain", attempts=3)
+        sources.append(main_path)
+        progress("서브 곡 다운로드 중")
+        sub_path, sub = download_track(sub_url, room_dir, f"{prefix}_srcsub", artwork=False, attempts=3)
+        sources.append(sub_path)
+
+        import vocal_tools as vt          # torch/demucs 필요
+        progress("보컬 분리 차례 기다리는 중")
+        with DUET_LOCK:                   # GPU 를 많이 써서 한 번에 하나씩
+            ms = vt.separate_song(main_path, song_key(main_url), progress=progress, label="메인")
+            ss = vt.separate_song(sub_path, song_key(sub_url), progress=progress, label="서브")
+        if kind == "swap":
+            plan = vt.plan_vocal_swap(main_path, sub_path, ms, ss, progress=progress)
+            files = {"backing": ss["accomp"], "vocal": ms["vocals"]}
+        else:
+            plan = vt.plan_one_backing(main_path, sub_path, ms, ss, progress=progress)
+            files = {"main_acc": ms["accomp"], "main_voc": ms["vocals"], "sub_voc": ss["vocals"]}
+
+        stems, plan["stems"] = {}, {}
+        for role, src in files.items():
+            name = f"{prefix}_{role}.mp3"
+            dst = os.path.join(room_dir, name)
+            _link_or_copy(src, dst)
+            made.append(dst)
+            stems[name] = dst
+            plan["stems"][role] = name
+        plan["title"] = f"{main['title']} × {sub['title']}"
+        manifest_path = os.path.join(room_dir, f"{prefix}.duet")
+        with open(manifest_path, "w", encoding="utf-8") as f:
+            json.dump(plan, f, ensure_ascii=False)
+        made.append(manifest_path)
+        print(label, {k: v for k, v in plan.items() if k not in ("time_map", "stems")})
+        message = vocal_duet_message(kind, plan, ms["cached"] and ss["cached"])
+
+        def fn(room):
+            room["loading_count"] = max(0, room["loading_count"] - 1)
+            room["stems"] = {**room.get("stems", {}), **stems}
+            room["duet_status"] = message
+            return append_track(room, manifest_path, duet_metadata(main, sub, label, plan["duration"]))
+        if mutate_room(code, fn) is not None:
+            made.clear()
+    except Exception as e:
+        print(f"{label} ERROR:", repr(e))
+        reason = str(e) or type(e).__name__   # 보컬 없는 곡은 vocal_tools.NoVocalError 의 안내 문구
+
+        def fn(room):
+            room["loading_count"] = max(0, room["loading_count"] - 1)
+            room["duet_status"] = f"{label} 실패: {reason}"
+            return None
+        mutate_room(code, fn)
+    finally:
+        for f in sources + made:          # 원곡은 분석에만 쓴다 (재생은 분리한 파일)
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+
+
 def _clean_studio_settings(data, cur):
     out = dict(cur)
     if data.get("mode") in STUDIO_MODES:
@@ -829,6 +947,13 @@ def _clean_studio_settings(data, cur):
     for key in ("swap", "both", "loud", "chorus"):
         if key in data:
             out[key] = bool(data[key])
+    if data.get("place") in VOICE_PLACES:
+        out["place"] = data["place"]
+    if "vshift" in data:
+        try:
+            out["vshift"] = int(min(VSHIFT_LIMIT, max(-VSHIFT_LIMIT, round(float(data["vshift"])))))
+        except (TypeError, ValueError, OverflowError):
+            pass
     return out
 
 
@@ -1364,6 +1489,32 @@ def api_studio(code):
     run_async(studio_worker, code, main_url, sub_url,
               bool(data.get("same_song", True)), key_match, bool(data.get("harmony", True)))
     return jsonify({"ok": True})
+
+
+def start_vocal_duet(code, kind):
+    if not is_host(code):
+        return jsonify({"error": "host only"}), 403
+    main_url, sub_url, error = duet_urls(request.json or {})
+    if error:
+        return jsonify({"error": error}), 400
+    if not get_room(code):
+        return jsonify({"error": "no room"}), 404
+    change_loading(code, +1)
+    set_duet_status(code, f"{VOCAL_KINDS[kind]['label']} 시작")
+    run_async(vocal_duet_worker, code, kind, main_url, sub_url)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/vocalswap/<code>", methods=["POST"])
+def api_vocalswap(code):
+    """VOCAL SWAP: 메인 곡의 보컬만 + 서브 곡의 반주만"""
+    return start_vocal_duet(code, "swap")
+
+
+@app.route("/api/onebacking/<code>", methods=["POST"])
+def api_onebacking(code):
+    """ONE BACKING(반주 하나로): 메인 원곡 그대로 + 서브 곡의 보컬만"""
+    return start_vocal_duet(code, "one_backing")
 
 
 @app.route("/api/studio_settings/<code>", methods=["POST"])

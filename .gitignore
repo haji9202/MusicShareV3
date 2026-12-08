@@ -3,3 +3,4 @@ __pycache__/
 .venv/
 /data/
 /feedback/
+/stem_cache/

@@ -797,6 +797,14 @@ body[data-duet="mix"] .studio-only { display: none !important; }
 body[data-duet="studio"] .mix-only { display: none !important; }
 .duet-export { display: none; }
 body[data-duet="mix"] .duet-export { display: inline-flex; }
+/* 보컬 분리 듀엣: 스튜디오 전용은 숨기고, 반주 하나로는 목소리 위치, VOCAL SWAP 은 보컬 위치만 */
+body[data-duet="onebacking"] .studio-only,
+body[data-duet="swap"] .studio-only,
+body[data-duet="swap"] .voices-only { display: none !important; }
+body[data-duet]:not([data-duet="onebacking"]) .ob-only,
+body[data-duet]:not([data-duet="swap"]) .swap-only { display: none !important; }
+body[data-duet="onebacking"] .duet-export,
+body[data-duet="swap"] .duet-export { display: inline-flex; }
 
 /* 듀엣 재생 중: 좌우 위치 표시 */
 .studio-meter {
@@ -896,6 +904,7 @@ body[data-duet="mix"] .duet-export { display: inline-flex; }
 }
 .slider output { color: var(--text); font-size: 13px; font-variant-numeric: tabular-nums; }
 .slider .range { grid-column: 1 / -1; }
+.slider small { margin-left: 4px; color: var(--text-3); font-size: 11px; font-weight: 600; }
 .range { width: 100%; height: 22px; accent-color: var(--accent); cursor: pointer; }
 
 .menu-backdrop { position: fixed; inset: 0; z-index: 899; }

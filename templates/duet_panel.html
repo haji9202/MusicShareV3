@@ -1,5 +1,5 @@
 {# 듀엣 만들기 (호스트 전용, '듀엣' 탭 왼쪽 칸).
-   ① 링크 두 개 ② 만드는 방식 두 가지 중 하나: DUET MIX(빠름) / 스튜디오 듀엣(보컬 분석) #}
+   ① 링크 두 개 ② 만드는 방식 하나: DUET MIX(빠름) / VOCAL SWAP · 반주 하나로(보컬 분리) / 스튜디오 듀엣(보컬 분석) #}
 <section id="extraPanel" class="duet-make" aria-labelledby="studioTitle" aria-describedby="studioDesc">
     <h3 id="studioTitle" class="col-title">듀엣 만들기</h3>
     <p id="studioDesc" class="sec-desc">같은 노래의 두 버전(원곡과 커버 등)을 왼쪽·오른쪽 귀로 나눠 들어요.</p>
@@ -28,6 +28,18 @@
                     title="원곡 두 개를 각 브라우저에서 실시간으로 섞습니다 (서버 부담 적음) · Enter">
                 <svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg>DUET MIX 만들기
             </button>
+        </div>
+        <div class="make-card">
+            <div class="make-head"><strong>반주 하나로</strong><span class="chip">ONE BACKING · 보컬 분리</span></div>
+            <p class="make-desc">메인 곡은 원곡 그대로 두고, 서브 곡의 <b>보컬만</b> 떼어 얹어요. 반주가 한 겹이라 깔끔해요. 좌우·가운데는 오른쪽에서 골라요.</p>
+            <button id="obBtn" type="button" class="btn btn-ghost btn-block"
+                    title="서브 곡 보컬만 분리해 메인 곡 위에 얹습니다. 분리 결과는 곡마다 저장해 다시 씁니다">반주 하나로 만들기</button>
+        </div>
+        <div class="make-card">
+            <div class="make-head"><strong>VOCAL SWAP</strong><span class="chip">보컬 분리 · 다른 노래도 OK</span></div>
+            <p class="make-desc">메인 곡의 <b>보컬</b>을 서브 곡의 <b>반주</b>에 얹어요. 키·빠르기는 반주에 맞추고, 다른 노래면 후렴 위치를 제안해요.</p>
+            <button id="vswapBtn" type="button" class="btn btn-ghost btn-block"
+                    title="메인 곡 보컬 + 서브 곡 반주. 보컬 분리는 처음 한 번만(곡마다 저장)">VOCAL SWAP 만들기</button>
         </div>
         <div class="make-card">
             <div class="make-head"><strong>스튜디오 듀엣</strong><span class="chip">보컬 분석 · 몇 분 걸려요</span></div>

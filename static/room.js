@@ -523,7 +523,7 @@ let knownTracks = null;
 
 function duetRunning(state) {
     const s = state?.duet_status;
-    return !!s && !/^(스튜디오 )?(완료|실패)/.test(s);
+    return !!s && !/^((스튜디오|VOCAL SWAP|ONE BACKING) )?(완료|실패)/.test(s);
 }
 
 // 곡을 받는 작업 수 (오토믹스·듀엣 작업도 서버의 loading_count 에 들어 있어서 뺀다)
