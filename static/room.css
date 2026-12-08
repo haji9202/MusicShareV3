@@ -136,7 +136,6 @@ body.room-page { min-height: 100dvh; }
     flex-direction: column;
     gap: 28px;
     width: 100%;
-    max-width: 1480px;
     margin: 0 auto;
     padding: 4px max(16px, env(safe-area-inset-right)) calc(32px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
 }
@@ -1104,18 +1103,27 @@ body.has-mini { --toast-lift: 72px; }
     body.sheet-open { overflow: hidden; }
 }
 
-/* 넓은 화면: 두 칸 */
+/* 넓은 화면: 두 칸
+   위쪽 막대와 본문은 같은 틀(최대 2560px)과 같은 좌우 여백을 써서
+   오른쪽 끝(버튼들 ↔ 재생목록)이 항상 맞는다 */
 @media (min-width: 900px) {
-    body.room-page { height: 100dvh; overflow: hidden; }
+    body.room-page {
+        --gutter: clamp(28px, 2.2vw, 56px);
+        /* 틀(2560px)보다 넓은 화면에서 틀 바깥 남는 폭 */
+        --frame-out: max(0px, (100vw - 2560px) / 2);
+        height: 100dvh;
+        overflow: hidden;
+    }
     .app { height: 100dvh; min-height: 0; }
-    .topbar { position: relative; padding: 16px 28px 10px; }
+    .topbar, .stage { width: 100%; max-width: 2560px; margin-inline: auto; }
+    .topbar { position: relative; padding: 16px var(--gutter) 10px; }
     .stage {
         flex: 1;
         min-height: 0;
         display: grid;
-        grid-template-columns: minmax(0, 1fr) clamp(380px, 34vw, 500px);
-        gap: clamp(24px, 3vw, 48px);
-        padding: 4px 28px 24px;
+        grid-template-columns: minmax(0, 1fr) clamp(380px, 32vw, 640px);
+        gap: clamp(24px, 3vw, 64px);
+        padding: 4px var(--gutter) 24px;
     }
     /* 가운데 정렬하되, 넘치면 위쪽이 잘리지 않고 스크롤되게 */
     .now {
@@ -1168,11 +1176,24 @@ body.has-mini { --toast-lift: 72px; }
 }
 @keyframes sheet-in-right { from { transform: translateX(calc(100% + 24px)); } }
 
+/* 아주 넓은 화면 (FHD 전체 화면 이상): 재생 화면을 화면에 맞게 키운다 */
+@media (min-width: 1600px) {
+    .now-art-wrap { width: min(48dvh, 600px, 100%); }
+    .now:has(.studio-meter:not([hidden])) .now-art-wrap { width: min(38dvh, 480px, 100%); }
+    .now-body { max-width: 680px; }
+    .now-title { font-size: clamp(32px, 1.9vw, 46px); }
+    .now-artist { font-size: 17px; }
+    .queue-top { padding: 24px 24px 8px; }
+    .queue-scroll { padding: 4px 14px 20px; }
+    .track-thumb { width: 48px; height: 48px; }
+}
+
 /* 넓은 화면: 알림은 재생 버튼을 가리지 않게 오른쪽 아래(재생목록 위) */
 @media (min-width: 900px) {
     .room-page .toasts {
         left: auto;
-        right: 40px;
+        /* 재생목록 패널 오른쪽 끝에 맞춘다 */
+        right: calc(var(--frame-out) + var(--gutter) + 12px);
         bottom: 36px;
         width: min(420px, calc(100vw - 80px));
         align-items: stretch;
@@ -1191,9 +1212,4 @@ body.has-mini { --toast-lift: 72px; }
     .studio-meter { margin-top: 10px; }
     .play-btn { width: 60px; height: 60px; }
     .transport { min-height: 64px; }
-}
-
-/* 아주 넓은 화면 */
-@media (min-width: 1600px) {
-    .stage { grid-template-columns: minmax(0, 1fr) 520px; }
 }
