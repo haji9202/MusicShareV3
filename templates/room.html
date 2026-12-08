@@ -1,175 +1,308 @@
 <!DOCTYPE html>
 <html lang="ko">
 <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    {% include "_head.html" %}
     <title>hajiMusicShareV3 — Room {{code}}</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='room.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='feedback.css') }}">
 </head>
-<body>
+<body class="room-page role-{{ role }}">
+<script>
+    // 컴퓨터 화면: 1152×720 으로 짠 화면 전체를 모니터에 맞게 통째로 키우고 줄인다.
+    // 그래서 FHD·QHD·4K, 24인치·27인치 어디서나 모양과 비율이 똑같다.
+    // 세로로 긴 화면이나 너무 작은 창은 위에서 아래로 한 줄(휴대폰 배치).
+    (function () {
+        var W = 1152, H = 720, root = document.documentElement;
+        function fit() {
+            var w = innerWidth, h = innerHeight;
+            // 바깥 여백도 화면에 비례(가로 5%, 세로 8%). 노트북처럼 작은 화면에서는 여백을 줄여 덜 작아지게
+            var s = Math.min(w * 0.95 / W, h * 0.92 / H);
+            if (s < 1) s = Math.min(1, (w - 32) / W, (h - 32) / H);
+            var canvas = w >= 900 && w / h >= 1.1 && s >= 0.7;
+            document.body.classList.toggle("is-canvas", canvas);
+            root.style.setProperty("--fit", canvas ? s.toFixed(4) : "1");
+        }
+        fit();
+        addEventListener("resize", fit);
+    })();
+</script>
+{% include "_icons.html" %}
+{% set host = role == "host" %}
 
-<!-- Dynamic gradient background layer -->
-<div id="bgGradient" class="bg-gradient"></div>
-<div id="bgGradientNext" class="bg-gradient bg-gradient-next"></div>
-
-<div class="app-shell">
-
-    <!-- Top bar -->
-    <header class="top-bar">
-        <div class="top-bar-left">
-            <svg class="logo-icon-svg" viewBox="0 0 24 24" style="display:none"></svg>
-            <img class="logo-icon" src="{{ url_for('static', filename='logo.png') }}" alt="logo">
-            <span class="top-bar-title">hajiMusicShareV3</span>
-        </div>
-        <div class="top-bar-right">
-            <button id="roomCodeBtn" type="button" class="room-code-pill" title="눌러서 방 코드 복사"
-                    aria-label="방 코드 {{code}} 복사"><span class="room-code-text">{{code}}</span><span class="room-code-icon" aria-hidden="true">⧉</span></button>
-            <span class="badge {% if role == 'host' %}badge-host{% else %}badge-guest{% endif %}">
-                {% if role == "host" %}HOST{% else %}GUEST{% endif %}
-            </span>
-            <button type="button" class="btn-feedback" data-feedback>피드백</button>
-            <button id="endSessionBtn" type="button" class="btn-end-session"
-                    title="{% if role == 'host' %}방을 끝내고 모든 곡을 지웁니다{% else %}이 방에서 나갑니다{% endif %}">
-                {% if role == "host" %}세션 종료{% else %}나가기{% endif %}
-            </button>
-        </div>
-    </header>
-
-    <!-- 세션 종료 확인 (페이지 안 확인 상자: 브라우저 confirm 은 페이지 전체를 멈춰서 쓰지 않음) -->
-    <div id="endConfirm" class="session-notice" hidden>
-        <div class="session-notice-box">
-            <p>세션을 종료하면 방이 사라지고 게스트 연결도 끊겨요.<br>받은 곡과 듀엣 파일도 삭제돼요.</p>
-            <div class="session-confirm-actions">
-                <button id="endConfirmYes" type="button" class="btn-end-session">세션 종료</button>
-                <button id="endConfirmNo" type="button" class="btn-session-cancel">취소</button>
-            </div>
-        </div>
-    </div>
-
-    <!-- 방이 끝났거나, 같은 IP 에서 다른 페이지가 열려 있을 때 -->
-    <div id="sessionNotice" class="session-notice" hidden>
-        <div class="session-notice-box">
-            <p id="sessionNoticeText"></p>
-            <a href="/" class="btn-session-home">처음 화면으로</a>
-        </div>
-    </div>
-
-    <!-- Main content area -->
-    <main class="main-content">
-
-        <!-- Now Playing hero section -->
-        <section class="now-playing-hero">
-            <div class="album-art-wrapper">
-                <div id="albumArt" class="album-art">
-                    <svg class="album-art-placeholder" viewBox="0 0 80 80" fill="none">
-                        <rect width="80" height="80" rx="8" fill="#282828"/>
-                        <path d="M40 20v24l16 8" stroke="#4d4d4d" stroke-width="2" stroke-linecap="round" fill="none"/>
-                        <circle cx="40" cy="44" r="8" stroke="#4d4d4d" stroke-width="2" fill="none"/>
-                    </svg>
-                </div>
-            </div>
-            <div class="now-playing-info">
-                <div id="trackTitle" class="track-title">대기 중...</div>
-                <div id="trackArtist" class="track-artist">트랙을 로드해주세요</div>
-            </div>
-        </section>
-
-        <!-- Player controls -->
-        <section class="player-section">
-            <div class="progress-row">
-                <span class="time-label" id="currentTimeLabel">0:00</span>
-                <div class="progress-bar-wrap">
-                    <div class="progress-bar-bg">
-                        <div id="progressFill" class="progress-bar-fill"></div>
-                    </div>
-                    <input id="seekBar" aria-label="재생 위치" type="range" min="0" max="0" step="0.01" value="0" class="progress-bar-input">
-                </div>
-                <span class="time-label" id="durationLabel">0:00</span>
-            </div>
-
-            <div class="controls-row">
-                <div class="controls-left">
-                    <button id="prevBtn" class="ctrl-btn ctrl-btn-sm" title="이전 트랙">
-                        <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
-                    </button>
-                    <button id="playPauseBtn" class="ctrl-btn ctrl-btn-play" title="재생/일시정지">
-                        <svg id="iconPlay" viewBox="0 0 24 24" width="28" height="28" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-                        <svg id="iconPause" viewBox="0 0 24 24" width="28" height="28" fill="currentColor" style="display:none"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
-                    </button>
-                    <button id="nextBtn" class="ctrl-btn ctrl-btn-sm" title="다음 트랙">
-                        <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
-                    </button>
-                </div>
-                <div class="controls-right">
-                    <button id="muteBtn" class="ctrl-btn ctrl-btn-sm" title="음소거">
-                        <svg id="iconVol" viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
-                        <svg id="iconMute" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" style="display:none"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/></svg>
-                    </button>
-                    <input id="volumeBar" aria-label="음량" type="range" min="0" max="1" step="0.01" value="1" class="volume-slider">
-                </div>
-            </div>
-            <div id="studioMeter" class="studio-meter" style="display:none"></div>
-        </section>
-
-        {% if role == "host" %}
-        <!-- URL input -->
-        <section class="url-section">
-            <div class="url-input-row">
-                <div class="url-input-wrap">
-                    <svg class="url-icon" viewBox="0 0 24 24" width="18" height="18" fill="#b3b3b3"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
-                    <input id="url" type="url" aria-label="곡 URL" placeholder="YouTube 곡 또는 플레이리스트 링크를 붙여넣으세요" class="url-input">
-                </div>
-                <button id="loadBtn" class="btn-load">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
-                    <span>추가</span>
-                </button>
-            </div>
-            <div class="host-actions">
-                <button id="automixBtn" class="btn-pill btn-pill-off">
-                    <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M12 3v9.28c-.47-.17-.97-.28-1.5-.28C8.01 12 6 14.01 6 16.5S8.01 21 10.5 21c2.31 0 4.2-1.75 4.45-4H15V6h4V3h-7z"/></svg>
-                    <span>AUTOMIX OFF</span>
-                </button>
-                <button id="extraBtn" class="btn-pill btn-pill-off" aria-controls="extraPanel" aria-expanded="false">
-                    듀엣 스튜디오 <span aria-hidden="true">▾</span>
-                </button>
-            </div>
-            {% include "duet_panel.html" %}
-        </section>
-        {% else %}
-        <div class="guest-notice">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="#b3b3b3"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>
-            호스트의 조작을 따르는 중
-        </div>
-        {% endif %}
-        <p id="loadError" class="room-error" role="status"></p>
-
-        <!-- Playlist -->
-        <section class="playlist-section">
-            <div class="playlist-header">
-                <span class="playlist-label">플레이리스트</span>
-                <span id="trackCount" class="track-count">0곡</span>
-            </div>
-            <p id="playlistStatus" class="playlist-status" role="status"></p>
-            <ul id="playlist" class="playlist"></ul>
-        </section>
-
-    </main>
-
-    <!-- Loading overlay -->
-    <div id="loadingOverlay" class="loading-overlay" style="display:none">
-        <div class="loading-spinner"></div>
-        <span class="loading-text">트랙 로딩 중...</span>
-    </div>
-
-    <!-- Click hint for audio context -->
-    <div id="clickHint" class="click-hint">
-        <button type="button" class="click-hint-inner">
-            화면을 클릭하여 오디오를 활성화하세요
-        </button>
-    </div>
-
+<!-- 앨범 아트 색으로 칠하는 배경 (두 장을 번갈아 겹쳐 부드럽게 바뀜) -->
+<div class="ambient" aria-hidden="true">
+    <div id="bgGradient" class="ambient-layer"></div>
+    <div id="bgGradientNext" class="ambient-layer"></div>
 </div>
+
+{#
+  왼쪽 플레이어 | 오른쪽 재생목록·듀엣 (탭).
+  컴퓨터 화면에서는 1152×720 크기로 짠 화면 전체를 모니터에 맞게 통째로 키우거나 줄인다
+  (body 맨 앞의 스크립트). 그래서 FHD·QHD·4K 어디서나 모양과 비율이 똑같다.
+  세로로 긴 화면(휴대폰·세로 태블릿)은 위에서 아래로 한 줄.
+#}
+<div class="app" id="app">
+    <!-- 왼쪽: 플레이어 -->
+    <section class="player-pane" id="nowSection" aria-label="지금 재생 중">
+        <div class="player-bg" aria-hidden="true"></div>
+
+        <header class="pane-top">
+            <div class="brand">
+                <img class="brand-logo" src="{{ url_for('static', filename='logo.png') }}" alt="">
+                <span class="brand-name">hajiMusicShare<span class="brand-ver">V3</span></span>
+            </div>
+            <span class="role-badge role-badge-{{ role }}">{% if host %}HOST{% else %}GUEST{% endif %}</span>
+        </header>
+
+        <div class="now-art-wrap">
+            <div id="albumArt" class="now-art is-empty">
+                <div class="art-placeholder"><svg class="icon" aria-hidden="true"><use href="#i-note"/></svg></div>
+            </div>
+        </div>
+
+        <div class="progress" id="progress">
+            <div class="progress-track"><div id="progressFill" class="progress-fill"></div></div>
+            <div class="progress-knob" aria-hidden="true"></div>
+            <input id="seekBar" class="progress-input" type="range" min="0" max="0" step="0.01" value="0"
+                   aria-label="재생 위치" {% if not host %}disabled tabindex="-1"{% endif %}>
+        </div>
+        <div class="progress-times" aria-hidden="true">
+            <span id="currentTimeLabel">0:00</span>
+            <span id="durationLabel">0:00</span>
+        </div>
+
+        <div class="now-meta">
+            <p id="nowEyebrow" class="now-eyebrow">
+                <span class="eq eq-inline" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span id="nowEyebrowText">대기 중</span>
+            </p>
+            <h1 id="trackTitle" class="now-title">아직 재생 중인 곡이 없어요</h1>
+            <p id="trackArtist" class="now-artist">{% if host %}YouTube 링크를 추가해 첫 곡을 틀어 보세요{% else %}호스트가 곡을 고르는 중이에요{% endif %}</p>
+        </div>
+
+        <div class="now-foot">
+            <span id="upNext" class="up-next" hidden></span>
+            <span id="automixChip" class="chip chip-accent" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#i-wave"/></svg>오토믹스
+            </span>
+        </div>
+
+        <div class="transport">
+            <div class="transport-start">
+                <button id="muteBtn" class="icon-btn" type="button" title="음소거 (M)" aria-label="음소거" aria-pressed="false">
+                    <svg id="iconVol" class="icon" aria-hidden="true"><use href="#i-volume"/></svg>
+                    <svg id="iconMute" class="icon" aria-hidden="true" style="display:none"><use href="#i-mute"/></svg>
+                </button>
+                <input id="volumeBar" class="volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="음량">
+            </div>
+            <div class="transport-main">
+                {% if host %}
+                <button id="prevBtn" class="icon-btn skip-btn" type="button" title="이전 곡 (P)" aria-label="이전 곡">
+                    <svg class="icon" aria-hidden="true"><use href="#i-prev"/></svg>
+                </button>
+                <button id="playPauseBtn" class="play-btn" type="button" title="재생 / 일시정지 (Space)" aria-label="재생">
+                    <svg class="icon i-play" aria-hidden="true"><use href="#i-play"/></svg>
+                    <svg class="icon i-pause" aria-hidden="true"><use href="#i-pause"/></svg>
+                </button>
+                <button id="nextBtn" class="icon-btn skip-btn" type="button" title="다음 곡 (N)" aria-label="다음 곡">
+                    <svg class="icon" aria-hidden="true"><use href="#i-next"/></svg>
+                </button>
+                {% else %}
+                <span id="syncState" class="sync-pill" data-state="idle">
+                    <span class="sync-dot" aria-hidden="true"></span><span class="sync-text">대기 중</span>
+                </span>
+                {% endif %}
+            </div>
+            <div class="transport-end">
+                <button id="duetJump" type="button" class="icon-btn duet-jump" aria-controls="duetPanel"
+                        title="듀엣 (왼쪽·오른쪽 귀로 나눠 듣기)" aria-label="듀엣 열기">
+                    <svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg>
+                </button>
+            </div>
+        </div>
+    </section>
+
+    <!-- 오른쪽: 재생목록 · 듀엣 -->
+    <section class="side-pane" aria-label="재생목록과 듀엣">
+        <header class="side-top">
+            <div class="side-tabs" role="tablist" aria-label="보기">
+                <button id="tabQueue" type="button" class="side-tab" role="tab" data-side="queue"
+                        aria-controls="queuePanel" aria-selected="true">
+                    재생목록<span id="tabCount" class="tab-count"></span>
+                </button>
+                <button id="tabDuet" type="button" class="side-tab" role="tab" data-side="duet"
+                        aria-controls="duetPanel" aria-selected="false" tabindex="-1">
+                    듀엣<span class="tab-dot" aria-hidden="true"></span>
+                </button>
+            </div>
+
+            <div class="room-bar" id="topbar">
+                <div class="room-meta">
+                    <button id="roomCodeBtn" type="button" class="room-code" title="눌러서 방 코드 복사"
+                            aria-label="방 코드 {{code}} 복사">
+                        <span class="room-code-label">방</span>
+                        <span class="room-code-text">{{code}}</span>
+                        <svg class="icon room-code-icon" aria-hidden="true"><use href="#i-copy"/></svg>
+                    </button>
+                    <button id="inviteBtn" type="button" class="icon-btn icon-btn-sm invite-btn" title="초대 링크 보내기"
+                            aria-label="초대 링크 보내기">
+                        <svg class="icon" aria-hidden="true"><use href="#i-invite"/></svg>
+                    </button>
+                </div>
+                <div class="topbar-actions">
+                    <button type="button" class="btn btn-ghost btn-sm topbar-btn" data-feedback aria-label="피드백 보내기"
+                            title="피드백 보내기">
+                        <svg class="icon" aria-hidden="true"><use href="#i-feedback"/></svg><span class="topbar-label">피드백</span>
+                    </button>
+                    <button id="endSessionBtn" type="button" class="btn btn-danger btn-sm topbar-btn"
+                            aria-label="{% if host %}세션 종료{% else %}방에서 나가기{% endif %}"
+                            title="{% if host %}방을 끝내고 모든 곡을 지웁니다{% else %}이 방에서 나갑니다{% endif %}">
+                        <svg class="icon" aria-hidden="true"><use href="#i-exit"/></svg><span class="topbar-label">{% if host %}세션 종료{% else %}나가기{% endif %}</span>
+                    </button>
+                </div>
+            </div>
+        </header>
+
+        <div class="side-body">
+            <!-- 재생목록 -->
+            <section class="queue" id="queuePanel" role="tabpanel" aria-labelledby="tabQueue">
+                <div class="queue-top">
+                    {% if host %}
+                    <form id="addForm" class="add-bar" autocomplete="off">
+                        <div class="add-field">
+                            <svg class="icon add-icon" aria-hidden="true"><use href="#i-link"/></svg>
+                            <input id="url" class="add-input" type="url" inputmode="url" enterkeyhint="go"
+                                   aria-label="곡 URL" aria-describedby="urlHint"
+                                   placeholder="YouTube 곡 · 플레이리스트 링크를 붙여 넣으세요">
+                            <button id="pasteBtn" type="button" class="icon-btn icon-btn-sm" title="클립보드의 링크 붙여넣기"
+                                    aria-label="클립보드의 링크 붙여넣기" hidden>
+                                <svg class="icon" aria-hidden="true"><use href="#i-paste"/></svg>
+                            </button>
+                        </div>
+                        <button id="loadBtn" class="btn btn-primary add-btn" type="submit">
+                            <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>추가</span>
+                        </button>
+                    </form>
+                    <p id="urlHint" class="add-hint" data-kind="">곡 · 플레이리스트 · 추천 믹스 링크를 넣을 수 있어요</p>
+                    <p id="loadError" class="add-error" role="alert"></p>
+                    {% endif %}
+
+                    <div class="queue-head">
+                        <h2 id="queueTitle" class="queue-title">재생목록</h2>
+                        <span id="trackCount" class="queue-count">0곡</span>
+                        {% if host %}
+                        <button id="automixBtn" type="button" class="switch-btn" role="switch" aria-checked="false"
+                                title="곡 끝과 다음 곡 앞을 자연스럽게 겹쳐 이어 줍니다">
+                            <svg class="icon" aria-hidden="true"><use href="#i-wave"/></svg>
+                            <span>오토믹스</span>
+                            <span class="switch-track" aria-hidden="true"></span>
+                        </button>
+                        {% endif %}
+                    </div>
+                    {% if host %}
+                    <p id="taskChip" class="task-chip" role="status" hidden>
+                        <span class="spinner" aria-hidden="true"></span><span class="task-text"></span>
+                    </p>
+                    {% endif %}
+                    <p id="playlistStatus" class="queue-status" role="status"></p>
+                </div>
+
+                <div class="queue-scroll" id="queueScroll">
+                    <ul id="playlist" class="tracks" role="list"></ul>
+                </div>
+            </section>
+
+            <!-- 듀엣: 왼쪽 만들기 · 오른쪽 듣는 방식 -->
+            <section class="duet-side" id="duetPanel" role="tabpanel" aria-labelledby="tabDuet">
+                {% if host %}
+                <div class="duet-col duet-col-make">{% include "duet_panel.html" %}</div>
+                {% endif %}
+                <div class="duet-col duet-col-live">{% include "duet_controls.html" %}</div>
+            </section>
+        </div>
+    </section>
+</div>
+
+<div id="netBanner" class="net-banner" role="status" hidden>
+    <svg class="icon" aria-hidden="true"><use href="#i-offline"/></svg>
+    서버와 연결이 끊겼어요. 다시 연결하는 중…
+</div>
+
+<!-- 휴대폰·세로 화면: 재생 화면이 위로 지나가면 아래에 붙는 작은 플레이어 -->
+<div id="miniPlayer" class="mini" aria-label="미니 플레이어">
+    <div class="mini-progress" aria-hidden="true"><div id="miniFill" class="mini-fill"></div></div>
+    <button id="miniOpen" type="button" class="mini-main" aria-label="재생 화면으로 이동">
+        <span id="miniArt" class="mini-art"><svg class="icon" aria-hidden="true"><use href="#i-note"/></svg></span>
+        <span class="mini-info">
+            <span id="miniTitle" class="mini-title">대기 중</span>
+            <span id="miniArtist" class="mini-artist"></span>
+        </span>
+    </button>
+    {% if host %}
+    <button id="miniPlay" type="button" class="icon-btn mini-play" aria-label="재생">
+        <svg class="icon i-play" aria-hidden="true"><use href="#i-play"/></svg>
+        <svg class="icon i-pause" aria-hidden="true"><use href="#i-pause"/></svg>
+    </button>
+    <button id="miniNext" type="button" class="icon-btn" aria-label="다음 곡">
+        <svg class="icon" aria-hidden="true"><use href="#i-next"/></svg>
+    </button>
+    {% else %}
+    <button id="miniMute" type="button" class="icon-btn" aria-label="음소거" aria-pressed="false">
+        <svg class="icon i-vol" aria-hidden="true"><use href="#i-volume"/></svg>
+        <svg class="icon i-mute" aria-hidden="true"><use href="#i-mute"/></svg>
+    </button>
+    {% endif %}
+</div>
+
+<!-- 곡 메뉴 (넓은 화면: 버튼 옆에 / 휴대폰: 아래에서 올라옴) -->
+<div id="menuBackdrop" class="menu-backdrop" hidden></div>
+<div id="trackMenu" class="menu" role="menu" aria-label="곡 메뉴" hidden></div>
+
+<!-- 세션 종료 확인 (브라우저 confirm 은 페이지 전체를 멈춰서 쓰지 않음) -->
+<div id="endConfirm" class="modal" hidden>
+    <div class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="endConfirmTitle" aria-describedby="endConfirmText">
+        <h2 id="endConfirmTitle" class="modal-title">세션을 끝낼까요?</h2>
+        <p id="endConfirmText" class="modal-text">방이 사라지고 게스트 연결도 끊겨요.<br>받은 곡과 듀엣 파일도 모두 삭제돼요.</p>
+        <div class="modal-actions">
+            <button id="endConfirmNo" type="button" class="btn btn-ghost btn-lg">계속 듣기</button>
+            <button id="endConfirmYes" type="button" class="btn btn-danger-solid btn-lg">세션 종료</button>
+        </div>
+    </div>
+</div>
+
+<!-- 방이 끝났거나, 같은 IP 에서 다른 페이지가 열려 있을 때 -->
+<div id="sessionNotice" class="modal" hidden>
+    <div class="modal-card session-card" role="alertdialog" aria-modal="true" aria-labelledby="sessionNoticeTitle" aria-describedby="sessionNoticeText">
+        <div class="session-icon"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg></div>
+        <h2 id="sessionNoticeTitle" class="modal-title">방이 닫혔어요</h2>
+        <p id="sessionNoticeText" class="modal-text"></p>
+        <div class="modal-actions">
+            <a href="/" class="btn btn-primary btn-lg">처음 화면으로</a>
+        </div>
+    </div>
+</div>
+
+<!-- 처음 들어왔을 때: 브라우저 정책상 소리를 켜려면 한 번 눌러야 함 -->
+<div id="clickHint" class="welcome" role="dialog" aria-modal="true" aria-labelledby="welcomeTitle">
+    <div class="welcome-card">
+        <div id="welcomeArt" class="welcome-art">
+            <img src="{{ url_for('static', filename='logo.png') }}" alt="">
+        </div>
+        <p class="welcome-eyebrow">방 {{code}} · {% if host %}호스트{% else %}게스트{% endif %}</p>
+        <h2 id="welcomeTitle" class="welcome-title">{% if host %}방이 준비됐어요{% else %}함께 들을 준비가 됐어요{% endif %}</h2>
+        <p id="welcomeText" class="welcome-text">
+            {% if host %}방 코드를 친구에게 알려 주고, YouTube 링크로 곡을 추가해 보세요.
+            {% else %}호스트가 트는 곡을 같은 순간에 함께 들어요.{% endif %}
+        </p>
+        <button id="welcomeBtn" type="button" class="btn btn-light btn-lg btn-block">
+            <svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg>
+            <span id="welcomeBtnText">{% if host %}시작하기{% else %}함께 듣기{% endif %}</span>
+        </button>
+        <p class="welcome-note">소리를 켜려면 브라우저에서 한 번 눌러야 해요</p>
+    </div>
+</div>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
 
 <script>
     const ROOM_CODE = {{ code|tojson }};
@@ -180,6 +313,5 @@
 <script src="{{ url_for('static', filename='studio.js') }}"></script>
 <script src="{{ url_for('static', filename='room.js') }}"></script>
 <script src="{{ url_for('static', filename='feedback.js') }}"></script>
-
 </body>
 </html>

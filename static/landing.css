@@ -1,0 +1,115 @@
+/* ==========================================================
+   처음 화면: 가운데 시작 카드 하나
+   ========================================================== */
+
+body.landing-page {
+    display: flex;
+    flex-direction: column;
+    min-height: 100dvh;
+    overflow-x: hidden;
+}
+
+.landing-ambient {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background:
+        radial-gradient(60% 50% at 8% -8%, color-mix(in srgb, var(--accent) 22%, transparent) 0%, transparent 70%),
+        radial-gradient(45% 40% at 100% 30%, rgb(70 90 255 / 0.10) 0%, transparent 70%),
+        radial-gradient(60% 45% at 50% 110%, color-mix(in srgb, var(--accent) 9%, transparent) 0%, transparent 70%),
+        var(--bg);
+}
+
+.landing-top, .landing { position: relative; z-index: 1; }
+
+.landing-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: max(14px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) 14px max(20px, env(safe-area-inset-left));
+}
+.landing-top .brand { color: var(--text); }
+
+.landing {
+    flex: 1;
+    display: grid;
+    place-items: center;
+    width: 100%;
+    padding: 16px max(20px, env(safe-area-inset-right)) calc(48px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+    animation: rise 0.6s var(--ease);
+}
+@keyframes rise { from { opacity: 0; transform: translateY(16px); } }
+
+/* ---------- 시작 카드 ---------- */
+.action-card {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    width: 100%;
+    max-width: 440px;
+    padding: 28px;
+    border-radius: var(--r-xl);
+    background: rgb(28 28 31 / 0.72);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-3);
+    backdrop-filter: blur(24px) saturate(140%);
+    -webkit-backdrop-filter: blur(24px) saturate(140%);
+}
+.action { display: flex; flex-direction: column; gap: 14px; }
+.action-head { display: flex; align-items: center; gap: 14px; }
+.action-icon {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    flex: none;
+    border-radius: 14px;
+    background: var(--surface-2);
+    color: var(--text);
+}
+.action-title { font-size: 17px; font-weight: 700; letter-spacing: -0.015em; }
+.action-title label { cursor: pointer; }
+.action-desc { margin-top: 2px; color: var(--text-2); font-size: 14px; }
+
+.divider {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    color: var(--text-3);
+    font-size: 12px;
+    font-weight: 600;
+}
+.divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+
+.join-row { display: flex; gap: 8px; }
+.join-input {
+    height: 52px;
+    background: #2b2b2b;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: 0.22em;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+.join-input::placeholder { color: rgb(255 255 255 / 0.22); letter-spacing: 0.22em; }
+.join-input.is-valid { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.join-input[aria-invalid="true"] { border-color: color-mix(in srgb, var(--danger) 60%, transparent); }
+.action-card .btn { border-radius: var(--r-md); }
+.join-btn { padding: 0 20px; }
+.join-state { min-height: 18px; margin-top: -6px; color: var(--accent); font-size: 13px; text-align: center; }
+.join-state:empty { min-height: 0; margin: 0; }
+
+/* ---------- 화면 크기별 ---------- */
+@media (max-width: 599px) {
+    .action-card { padding: 20px; }
+    .join-input { font-size: 18px; letter-spacing: 0.16em; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .landing { animation: none; }
+}

@@ -1,66 +1,55 @@
-<section id="extraPanel" class="duet-panel" aria-labelledby="extraBtn" hidden>
-    <fieldset>
-        <legend>듀엣 만들기</legend>
-        <div class="studio-fields">
-            <label>메인 · 왼쪽<input id="duetMainUrl" type="url" placeholder="메인 YouTube URL"></label>
-            <label>서브 · 오른쪽<input id="duetSubUrl" type="url" placeholder="서브 YouTube URL"></label>
-        </div>
-        <div class="studio-fields">
-            <label>스튜디오 정렬
-                <select id="studioSame">
-                    <option value="1">같은 노래 · 가사 맞춤</option>
-                    <option value="0">다른 노래 · 박자 맞춤</option>
-                </select>
+{# 듀엣 만들기 (호스트 전용, '듀엣' 탭 왼쪽 칸).
+   ① 링크 두 개 ② 만드는 방식 두 가지 중 하나: DUET MIX(빠름) / 스튜디오 듀엣(보컬 분석) #}
+<section id="extraPanel" class="duet-make" aria-labelledby="studioTitle" aria-describedby="studioDesc">
+    <h3 id="studioTitle" class="col-title">듀엣 만들기</h3>
+    <p id="studioDesc" class="sec-desc">같은 노래의 두 버전(원곡과 커버 등)을 왼쪽·오른쪽 귀로 나눠 들어요.</p>
+
+    <div class="step">
+        <h4 class="sec-title"><span class="sec-num">1</span>두 버전 고르기</h4>
+        <div class="duet-urls">
+            <label class="duet-url">
+                <span class="duet-url-label"><span class="side-tag">L</span>왼쪽 귀 · 메인<small>예: 원곡</small></span>
+                <input id="duetMainUrl" class="field" type="url" inputmode="url" enterkeyhint="next" placeholder="YouTube 곡 링크">
             </label>
-            <label>스튜디오 키
-                <select id="studioKey">
-                    <option value="formant">키 맞춤 · 목소리 톤 유지</option>
-                    <option value="normal">키 맞춤 · 일반</option>
-                    <option value="off">원키 유지</option>
-                </select>
+            <label class="duet-url">
+                <span class="duet-url-label"><span class="side-tag side-r">R</span>오른쪽 귀 · 서브<small>예: 커버</small></span>
+                <input id="duetSubUrl" class="field" type="url" inputmode="url" enterkeyhint="go" placeholder="YouTube 곡 링크">
             </label>
-        </div>
-        <label class="studio-check"><input id="studioHarmony" type="checkbox" checked> 화음 트랙 만들기</label>
-        <div class="duet-actions">
-            <button id="duetBtn" class="btn-load" title="원곡 두 개를 각 브라우저에서 실시간으로 섞습니다 (서버 부담 적음)">DUET MIX 만들기</button>
-            <button id="studioBtn" class="btn-pill btn-pill-off" title="보컬 분리가 필요한 고급 기능. 서버에서 한 번 분석해 게스트와 공유합니다 (시간이 걸림)">스튜디오 듀엣 (보컬 분석)</button>
         </div>
         <p id="duetStatus" class="duet-status" role="status"></p>
-    </fieldset>
-    <fieldset>
-        <legend>실시간 믹스</legend>
-        <div class="studio-fields">
-            <label>재생 모드
-                <select id="studioMode">
-                    <option value="stereo">좌우 고정</option>
-                    <option value="sweep">좌우 넘기기</option>
-                    <option value="alternate">소절마다 번갈아 (스튜디오)</option>
-                    <option value="follow">높은 목소리 메인 (스튜디오)</option>
-                </select>
-            </label>
-            <label>DUET MIX 키
-                <select id="duetKey">
-                    <option value="normal">키 맞춤</option>
-                    <option value="formant">키 맞춤 · 목소리 톤 유지</option>
-                    <option value="off">원키</option>
-                </select>
-            </label>
-            <div class="studio-toggles">
-                <button id="studioSwap" class="btn-pill btn-pill-off studio-swap" aria-pressed="false">좌우 바꾸기 ⇄</button>
-                <button id="studioBoth" class="btn-pill btn-pill-off studio-swap" aria-pressed="false"
-                        title="두 노래를 맞춘 채 겹쳐서 왼쪽·오른쪽 귀에 똑같이 들려줍니다">동시 음향 ◎</button>
+    </div>
+
+    <div class="step">
+        <h4 class="sec-title"><span class="sec-num">2</span>만드는 방식</h4>
+        <div class="make-card">
+            <div class="make-head"><strong>DUET MIX</strong><span class="chip chip-accent">빠름 · 추천</span></div>
+            <p class="make-desc">키와 박자를 맞춘 뒤 각 브라우저가 실시간으로 섞어요. 키 맞춤은 재생 중에도 바꿀 수 있어요.</p>
+            <button id="duetBtn" type="button" class="btn btn-primary btn-block"
+                    title="원곡 두 개를 각 브라우저에서 실시간으로 섞습니다 (서버 부담 적음) · Enter">
+                <svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg>DUET MIX 만들기
+            </button>
+        </div>
+        <div class="make-card">
+            <div class="make-head"><strong>스튜디오 듀엣</strong><span class="chip">보컬 분석 · 몇 분 걸려요</span></div>
+            <p class="make-desc">보컬을 분석해 소절마다 번갈아 부르기, 높은 목소리 따라가기, 화음까지 쓸 수 있어요.</p>
+            <div class="opt">
+                <span class="opt-label" id="studioSameLabel">두 곡이</span>
+                <div id="studioSame" class="seg" role="radiogroup" aria-labelledby="studioSameLabel">
+                    <label><input type="radio" name="studioSame" value="1" checked>같은 노래<small>가사로 맞춤</small></label>
+                    <label><input type="radio" name="studioSame" value="0">다른 노래<small>박자로 맞춤</small></label>
+                </div>
             </div>
+            <div class="opt">
+                <span class="opt-label" id="studioKeyLabel">키</span>
+                <div id="studioKey" class="seg" role="radiogroup" aria-labelledby="studioKeyLabel">
+                    <label><input type="radio" name="studioKey" value="formant" checked>톤 유지<small>키 맞춤</small></label>
+                    <label><input type="radio" name="studioKey" value="normal">일반<small>키 맞춤</small></label>
+                    <label><input type="radio" name="studioKey" value="off">원키</label>
+                </div>
+            </div>
+            <label class="switch-row"><span>화음 트랙 만들기</span><input id="studioHarmony" class="switch" type="checkbox" checked></label>
+            <button id="studioBtn" type="button" class="btn btn-ghost btn-block"
+                    title="보컬 분리가 필요한 고급 기능. 서버에서 한 번 분석해 게스트와 공유합니다">스튜디오 듀엣 만들기</button>
         </div>
-        <div class="studio-fields studio-sliders">
-            <label>좌우 폭<input id="studioPan" type="range" min="0" max="1" step="0.05" value="1"></label>
-            <label><span>넘기기 주기 · <output id="studioSweepVal" for="studioSweep">16초</output></span><input id="studioSweep" type="range" min="4" max="60" value="16"></label>
-            <label>쉬는 쪽 음량<input id="studioOther" type="range" min="0" max="1" step="0.05" value="0.15"></label>
-            <label>화음 음량<input id="studioHarm" type="range" min="0" max="1" step="0.05" value="0.35"></label>
-        </div>
-        <div class="duet-actions">
-            <label class="studio-check"><input id="studioLoud" type="checkbox"> 성량 맞춤 (스튜디오)</label>
-            <label class="studio-check"><input id="studioChorus" type="checkbox"> 코러스 메꾸기 (스튜디오)</label>
-            <button id="duetExportBtn" class="btn-pill btn-pill-off" title="재생 중인 DUET MIX 를 지금 설정 그대로 브라우저에서 WAV 파일로 만듭니다">DUET MIX 파일로 저장</button>
-        </div>
-    </fieldset>
+    </div>
 </section>

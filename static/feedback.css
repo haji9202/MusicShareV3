@@ -1,63 +1,43 @@
-/* 피드백 버튼·입력 창 (처음 화면, 방 화면 공통) */
-.btn-feedback {
-    padding: 6px 12px;
-    border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.25);
-    background: transparent;
-    color: #e5e7eb;
-    font-size: 12px;
-    font-weight: 700;
-    cursor: pointer;
-}
-.btn-feedback:hover { background: rgba(255, 255, 255, 0.08); }
+/* 피드백 입력 창 (처음 화면, 방 화면 공통). 틀은 base.css 의 .modal */
+.fb-modal { z-index: 1150; }
+.fb-card { display: flex; flex-direction: column; gap: 14px; width: min(460px, 100%); }
+.fb-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: -6px; }
+.fb-intro { margin-top: 0; font-size: 14px; }
 
-.fb-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 1100;
+.fb-types {
     display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    border: 0;
+    padding: 0;
+    margin: 0;
+}
+.fb-types label { position: relative; cursor: pointer; }
+.fb-types input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.fb-types span {
+    display: inline-flex;
     align-items: center;
-    justify-content: center;
-    background: rgba(0, 0, 0, 0.72);
+    height: 36px;
+    padding: 0 14px;
+    border-radius: var(--r-pill);
+    border: 1px solid var(--line-strong);
+    color: var(--text-2);
+    font-size: 13px;
+    font-weight: 600;
+    transition: background-color var(--dur-1), border-color var(--dur-1), color var(--dur-1);
 }
-.fb-overlay[hidden] { display: none; }
-.fb-box {
-    width: min(420px, calc(100vw - 32px));
-    padding: 20px;
-    border-radius: 16px;
-    background: #181818;
-    color: #e5e7eb;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    font-family: inherit;
+.fb-types label:hover span { color: var(--text); border-color: rgb(255 255 255 / 0.3); }
+.fb-types input:checked + span {
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    color: var(--accent);
 }
-.fb-title { font-size: 16px; font-weight: 700; }
-.fb-types { display: flex; flex-wrap: wrap; gap: 10px; font-size: 13px; }
-.fb-types label { cursor: pointer; }
-.fb-box textarea, .fb-box input[name="contact"] {
-    width: 100%;
-    box-sizing: border-box;
-    padding: 10px;
-    border-radius: 10px;
-    border: 1px solid #3f3f46;
-    background: #0f0f0f;
-    color: #e5e7eb;
-    font: inherit;
-    font-size: 14px;
-    resize: vertical;
-}
-.fb-count { text-align: right; font-size: 11px; color: #9ca3af; margin-top: -6px; }
-.fb-msg { min-height: 18px; margin: 0; font-size: 13px; color: #93c5fd; }
-.fb-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.fb-actions button {
-    padding: 8px 16px;
-    border-radius: 999px;
-    border: 1px solid #3f3f46;
-    background: transparent;
-    color: #e5e7eb;
-    font-weight: 700;
-    cursor: pointer;
-}
-.fb-actions .fb-send { background: #1ed760; border-color: #1ed760; color: #000; }
-.fb-actions .fb-send:disabled { opacity: 0.5; cursor: default; }
+.fb-types input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.fb-field small { color: var(--text-3); font-weight: 500; }
+.fb-count { margin-top: -8px; text-align: right; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.fb-msg { min-height: 0; font-size: 13.5px; color: var(--text-2); }
+.fb-msg:empty { display: none; }
+.fb-msg[data-kind="error"] { color: var(--danger); }
+.fb-msg[data-kind="success"] { color: var(--accent); }
+.fb-card .modal-actions { margin-top: 4px; }

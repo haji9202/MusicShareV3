@@ -1,145 +1,129 @@
 <!DOCTYPE html>
 <html lang="ko">
 <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>hajiMusicShareV3</title>
-    <style>
-        @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap');
-        * { box-sizing: border-box; margin: 0; padding: 0; }
-        body {
-            font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-            background: #121212;
-            color: #ffffff;
-            min-height: 100vh;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            overflow: hidden;
-        }
-        body::before {
-            content: '';
-            position: fixed;
-            top: -40%; left: -20%;
-            width: 80%; height: 80%;
-            background: radial-gradient(ellipse, rgba(30,215,96,0.06) 0%, transparent 70%);
-            pointer-events: none;
-        }
-        .container {
-            text-align: center;
-            padding: 40px 24px;
-            max-width: 420px;
-            width: 100%;
-            animation: fadeUp 0.6s ease-out;
-        }
-        @keyframes fadeUp {
-            from { opacity: 0; transform: translateY(20px); }
-            to { opacity: 1; transform: translateY(0); }
-        }
-        .logo {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 12px;
-            margin-bottom: 8px;
-        }
-        .logo-icon {
-            width: 64px; height: 64px;
-            border-radius: 50%;
-            overflow: hidden;
-            flex-shrink: 0;
-        }
-        .logo-icon img { width: 100%; height: 100%; object-fit: cover; }
-        .logo-text { font-size: 24px; font-weight: 700; letter-spacing: -0.5px; }
-        .subtitle { color: #b3b3b3; font-size: 14px; margin-bottom: 48px; }
-        .section-label {
-            font-size: 11px; font-weight: 700;
-            letter-spacing: 2px; text-transform: uppercase;
-            color: #b3b3b3; margin-bottom: 16px;
-        }
-        .btn-host {
-            display: block; width: 100%;
-            padding: 16px; border: none; border-radius: 9999px;
-            background: #1ed760; color: #000;
-            font-family: inherit; font-size: 15px; font-weight: 700;
-            letter-spacing: 1.4px; text-transform: uppercase;
-            cursor: pointer; text-decoration: none;
-            transition: all 0.15s ease;
-        }
-        .btn-host:hover { background: #1fdf64; transform: scale(1.02); }
-        .btn-host:active { transform: scale(0.98); }
-        .divider {
-            display: flex; align-items: center; gap: 16px;
-            margin: 32px 0; color: #4d4d4d; font-size: 12px;
-        }
-        .divider::before, .divider::after {
-            content: ''; flex: 1; height: 1px; background: #282828;
-        }
-        .join-form { display: flex; gap: 10px; }
-        .join-input {
-            flex: 1; padding: 14px 20px; border-radius: 500px;
-            background: #1f1f1f; border: none;
-            box-shadow: rgb(18,18,18) 0px 1px 0px, rgb(124,124,124) 0px 0px 0px 1px inset;
-            color: #fff; font-family: inherit; font-size: 14px;
-            letter-spacing: 3px; text-align: center; text-transform: uppercase;
-            outline: none; transition: box-shadow 0.2s;
-        }
-        .join-input::placeholder { color: #6b6b6b; letter-spacing: 1px; text-transform: none; }
-        .join-input:focus { box-shadow: rgb(18,18,18) 0px 1px 0px, #1ed760 0px 0px 0px 1px inset; }
-        .btn-join {
-            padding: 14px 28px; border-radius: 9999px;
-            background: transparent; border: 1px solid #7c7c7c;
-            color: #fff; font-family: inherit; font-size: 14px; font-weight: 700;
-            letter-spacing: 1.4px; text-transform: uppercase;
-            cursor: pointer; transition: all 0.15s ease;
-        }
-        .btn-join:hover { border-color: #fff; transform: scale(1.02); }
-        .join-input { min-width: 0; }
-        .join-error { margin-top: 12px; font-size: 14px; color: #f3727f; }
-        .feedback-row { margin-top: 28px; text-align: center; }
-    </style>
+    {% include "_head.html" %}
+    <title>hajiMusicShareV3 — 함께 듣는 음악</title>
+    <meta name="description" content="방을 만들고 YouTube 링크를 넣으면, 들어온 모두가 같은 순간에 함께 들어요.">
+    <link rel="stylesheet" href="{{ url_for('static', filename='landing.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='feedback.css') }}">
 </head>
-<body>
-<div class="container">
-    <div class="logo">
-        <div class="logo-icon">
-            <img src="{{ url_for('static', filename='logo.png') }}" alt="logo">
+<body class="landing-page">
+{% include "_icons.html" %}
+<div class="landing-ambient" aria-hidden="true"></div>
+
+<header class="landing-top">
+    <a class="brand" href="/">
+        <img class="brand-logo" src="{{ url_for('static', filename='logo.png') }}" alt="">
+        <span class="brand-name">hajiMusicShare<span class="brand-ver">V3</span></span>
+    </a>
+    <button type="button" class="btn btn-ghost btn-sm" data-feedback>
+        <svg class="icon" aria-hidden="true"><use href="#i-feedback"/></svg>피드백
+    </button>
+</header>
+
+<main class="landing">
+    <h1 class="sr-only">hajiMusicShareV3 — 함께 듣는 음악</h1>
+
+    <section class="action-card" aria-label="시작하기">
+        {% if notice %}
+        <div class="alert alert-info" role="status">
+            <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>{{ notice }}</span>
         </div>
-        <span class="logo-text">hajiMusicShareV3</span>
-    </div>
-    <p class="subtitle">실시간 음악 동기화 플레이어</p>
-    <div class="section-label">새로운 세션</div>
-    <a href="/host" class="btn-host">방 만들기</a>
-    <div class="divider">또는</div>
-    <div class="section-label">기존 세션 참가</div>
-    <form action="/join" method="post" class="join-form">
-        <input name="code" id="joinCode" class="join-input" aria-label="방 코드" placeholder="방 코드 입력 또는 붙여넣기" value="{{ entered_code|default('') }}" maxlength="200" required autocomplete="off" autocapitalize="characters" spellcheck="false">
-        <button type="submit" class="btn-join">참가</button>
-    </form>
-    {% if join_error %}<p class="join-error" role="alert">{{ join_error }}</p>{% endif %}
-    <div class="feedback-row">
-        <button type="button" class="btn-feedback" data-feedback>피드백 보내기</button>
-    </div>
-    <script>
+        {% endif %}
+        {% if join_error %}
+        <div class="alert alert-error" role="alert">
+            <svg class="icon" aria-hidden="true"><use href="#i-warn"/></svg><span>{{ join_error }}</span>
+        </div>
+        {% endif %}
+
+        <div class="action">
+            <div class="action-head">
+                <span class="action-icon"><svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg></span>
+                <div>
+                    <h2 class="action-title">새 방 만들기</h2>
+                    <p class="action-desc">내가 호스트가 되어 곡을 고르고 틀어요.</p>
+                </div>
+            </div>
+            <a href="/host" id="hostBtn" class="btn btn-primary btn-lg btn-block">
+                <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>방 만들기</span>
+            </a>
+        </div>
+
+        <div class="divider" role="separator"><span>또는</span></div>
+
+        <form action="/join" method="post" class="action" id="joinForm">
+            <div class="action-head">
+                <span class="action-icon"><svg class="icon" aria-hidden="true"><use href="#i-invite"/></svg></span>
+                <div>
+                    <h2 class="action-title"><label for="joinCode">방 코드로 참가</label></h2>
+                    <p class="action-desc" id="joinHelp">받은 6자리 코드나 초대 링크를 붙여 넣으세요.</p>
+                </div>
+            </div>
+            <div class="join-row">
+                <input name="code" id="joinCode" class="field join-input" aria-describedby="joinHelp joinState"
+                       placeholder="AB12CD" value="{{ entered_code|default('') }}" maxlength="200" required
+                       autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"
+                       enterkeyhint="go"{% if join_error %} aria-invalid="true"{% endif %}>
+                <button type="submit" id="joinBtn" class="btn btn-light btn-lg join-btn">
+                    <span>참가</span><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>
+                </button>
+            </div>
+            <p id="joinState" class="join-state" aria-live="polite"></p>
+        </form>
+    </section>
+</main>
+
+<script>
+    (() => {
         // 붙여 넣은 글(공백·소문자·'방 코드: ...'·방 주소 링크)에서 방 코드 6자리만 남긴다
-        (() => {
-            const input = document.getElementById("joinCode");
-            const pick = text => {
-                const all = (text || "").toUpperCase().match(/(?<![0-9A-F])[0-9A-F]{6}(?![0-9A-F])/g);
-                return all ? all[all.length - 1] : (text || "").trim().toUpperCase();
-            };
-            input.addEventListener("paste", e => {
-                const text = (e.clipboardData || window.clipboardData)?.getData("text");
-                if (!text) return;
-                e.preventDefault();
-                input.value = pick(text);
-            });
-            input.form.addEventListener("submit", () => { input.value = pick(input.value); });
-        })();
-    </script>
-</div>
+        const input = document.getElementById("joinCode");
+        const state = document.getElementById("joinState");
+        const CODE = /(?<![0-9A-F])[0-9A-F]{6}(?![0-9A-F])/g;
+        const pick = text => {
+            const all = (text || "").toUpperCase().match(CODE);
+            return all ? all[all.length - 1] : (text || "").trim().toUpperCase();
+        };
+        const check = () => {
+            const ok = /^[0-9A-F]{6}$/.test(input.value);
+            input.classList.toggle("is-valid", ok);
+            state.textContent = ok ? "이 코드로 참가할 수 있어요" : "";
+        };
+        input.addEventListener("paste", e => {
+            const text = (e.clipboardData || window.clipboardData)?.getData("text");
+            if (!text) return;
+            e.preventDefault();
+            input.value = pick(text);
+            input.removeAttribute("aria-invalid");
+            check();
+        });
+        input.addEventListener("input", () => {
+            const pos = input.selectionStart;
+            input.value = input.value.toUpperCase();
+            input.setSelectionRange(pos, pos);
+            input.removeAttribute("aria-invalid");
+            check();
+        });
+        input.form.addEventListener("submit", () => {
+            input.value = pick(input.value);
+            document.getElementById("joinBtn").classList.add("is-busy");
+        });
+        check();
+
+        // 방 만들기: 두 번 눌러 방이 두 개 생기지 않게
+        const host = document.getElementById("hostBtn");
+        host.addEventListener("click", e => {
+            if (host.classList.contains("is-busy")) { e.preventDefault(); return; }
+            host.classList.add("is-busy");
+            host.querySelector("span").textContent = "방 만드는 중…";
+        });
+        // 뒤로 가기로 돌아왔을 때(bfcache) 원래대로
+        window.addEventListener("pageshow", () => {
+            host.classList.remove("is-busy");
+            host.querySelector("span").textContent = "방 만들기";
+            document.getElementById("joinBtn").classList.remove("is-busy");
+        });
+    })();
+</script>
 <script src="{{ url_for('static', filename='feedback.js') }}"></script>
 </body>
 </html>
