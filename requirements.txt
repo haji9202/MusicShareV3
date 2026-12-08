@@ -1,5 +1,6 @@
 Flask
-yt-dlp[default]
+# 유튜브가 자주 바뀌어서 오래된 yt-dlp 는 받기가 403 으로 실패한다. 서버에서 가끔 pip install -U "yt-dlp[default]"
+yt-dlp[default]>=2026.12.6
 numpy
 librosa>=0.10
 soundfile

@@ -105,6 +105,57 @@ class TrackRejectionTest(unittest.TestCase):
         self.assertEqual(meta["duration"], 240)
 
 
+class DownloadFailureTest(unittest.TestCase):
+    """유튜브가 받기를 막을 때(403 등) 사용자에게는 짧은 이유를, 관리자에게는 점검 정보를"""
+    RAW_403 = "\x1b[0;31mERROR:\x1b[0m unable to download video data: HTTP Error 403: Forbidden"
+
+    def test_messages_are_short_and_without_color_codes(self):
+        message = audio_download.failure_message(audio_download.DownloadError(self.RAW_403))
+        self.assertIn("403", message)
+        self.assertNotIn("\x1b", message)
+        self.assertIn("서버 접속", audio_download.failure_message(
+            "ERROR: [youtube] x: Sign in to confirm you’re not a bot"))
+        self.assertIn("볼 수 없는", audio_download.failure_message("ERROR: [youtube] x: Video unavailable"))
+        self.assertIn("가져오지 못했어요", audio_download.failure_message("ERROR: Requested format is not available"))
+
+    def test_download_error_becomes_track_failed(self):
+        raw = self.RAW_403
+
+        class BlockedYDL:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def extract_info(self, url, download):
+                raise audio_download.DownloadError(raw)
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        with patch.object(audio_download, "YoutubeDL", BlockedYDL), patch("builtins.print") as log:
+            with self.assertRaises(audio_download.TrackFailed) as caught:
+                audio_download.download_track(STANDARD, directory.name, "t", artwork=False)
+        self.assertIn("403", str(caught.exception))
+        self.assertIn("yt-dlp", str(log.call_args))         # 서버 로그에 버전·JS 실행기 점검 정보
+
+    def test_js_runtime_can_be_set_by_path(self):
+        found = {"/opt/deno/bin/deno": "/opt/deno/bin/deno", "node": "/usr/bin/node"}
+        with patch.object(audio_download.shutil, "which", lambda name, **kw: found.get(name)):
+            with patch.dict(os.environ, {"MUSICSHARE_JS_RUNTIME": "/opt/deno/bin/deno"}):
+                self.assertEqual(audio_download.js_runtime(), {"deno": {"path": "/opt/deno/bin/deno"}})
+            with patch.dict(os.environ, {"MUSICSHARE_JS_RUNTIME": ""}):
+                self.assertEqual(audio_download.js_runtime(), {"node": {"path": "/usr/bin/node"}})
+                self.assertEqual(audio_download._ydl_options()["js_runtimes"], {"node": {"path": "/usr/bin/node"}})
+        with patch.object(audio_download.shutil, "which", lambda name, **kw: None):
+            self.assertIsNone(audio_download.js_runtime())
+            self.assertNotIn("js_runtimes", audio_download._ydl_options())
+            self.assertIn("Node.js", audio_download.environment_report())
+
+
 class RoomLinkTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -161,6 +212,15 @@ class RoomLinkTest(unittest.TestCase):
         self.assertEqual(state["load_error"], reason)
         self.assertFalse(state["is_loading"])
         self.assertEqual(state["playlist"], [])
+
+    def test_blocked_download_explains_why(self):
+        reason = audio_download.failure_message("HTTP Error 403: Forbidden")
+        with patch.object(music, "download_track", side_effect=audio_download.TrackFailed(reason)):
+            self.host.post(f"/api/load/{self.code}", json={"url": STANDARD})
+            fn, args = self.launched.pop(0)
+            fn(*args)
+        self.assertEqual(self.state()["load_error"], reason)
+        self.assertFalse(self.state()["is_loading"])
 
 
 if __name__ == "__main__":

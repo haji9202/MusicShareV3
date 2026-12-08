@@ -15,7 +15,8 @@ from flask import (
     session, redirect, url_for
 )
 
-from audio_download import COVER_TYPES, VIDEO_ID, TrackRejected, download_track, list_playlist
+from audio_download import (COVER_TYPES, VIDEO_ID, TrackFailed, TrackRejected, download_track,
+                            environment_report, list_playlist)
 from automix import automix_make_next_track
 
 app = Flask(__name__)
@@ -153,6 +154,7 @@ def _sweeper():
 
 
 Thread(target=_sweeper, daemon=True, name="room-sweeper").start()
+print(environment_report(), flush=True)   # 유튜브 받기에 필요한 것(yt-dlp·Node.js/Deno·FFmpeg) 점검
 
 
 def is_studio_file(p):
@@ -457,7 +459,7 @@ def load_worker(code, url):
         file_path, metadata = download_track(url, os.path.join(DATA_DIR, code), f"track_{uuid.uuid4().hex[:8]}")
     except Exception as e:
         print("DOWNLOAD ERROR:", e)
-        update_room(code, load_error=str(e) if isinstance(e, TrackRejected)
+        update_room(code, load_error=str(e) if isinstance(e, (TrackRejected, TrackFailed))
                     else "곡을 가져오지 못했습니다. URL과 영상의 공개 상태를 확인해 주세요.")
         change_loading(code, -1)
         return
