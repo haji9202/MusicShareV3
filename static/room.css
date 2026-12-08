@@ -1108,7 +1108,7 @@ body.has-mini { --toast-lift: 72px; }
    듀엣 스튜디오 서랍)은 모두 하나의 값(--gutter = 위 여백)을 쓴다 */
 @media (min-width: 900px) {
     body.room-page {
-        --gutter: 16px;
+        --gutter: clamp(24px, 1.5vw, 48px);
         --queue-w: clamp(380px, 24vw, 480px);
         height: 100dvh;
         overflow: hidden;
@@ -1185,7 +1185,7 @@ body.has-mini { --toast-lift: 72px; }
 
 /* 4K(배율 100~125%)·5K처럼 아주 큰 화면: 화면 전체를 한 단계 키운다 */
 @media (min-width: 2880px) and (min-height: 1500px) {
-    body.room-page { --gutter: 24px; --queue-w: clamp(520px, 17vw, 680px); }
+    body.room-page { --queue-w: clamp(520px, 17vw, 680px); }
     .topbar { gap: 16px; }
     .topbar .brand-logo { width: 40px; height: 40px; }
     .topbar .brand-name { font-size: 19px; }
