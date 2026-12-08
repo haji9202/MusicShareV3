@@ -89,6 +89,7 @@ body.landing-page {
 .join-row { display: flex; gap: 8px; }
 .join-input {
     height: 52px;
+    background: #2b2b2b;
     font-size: 20px;
     font-weight: 700;
     letter-spacing: 0.22em;
