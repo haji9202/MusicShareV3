@@ -32,7 +32,6 @@ const Studio = (() => {
     let settingsVersion = 0;
 
     const meterEl = document.getElementById("studioMeter");
-    const duetChip = document.getElementById("duetChip");
 
     function isStudioPath(p) {
         return !!p && String(p).endsWith(".duet");
@@ -512,11 +511,10 @@ const Studio = (() => {
         if (m.note) parts.push(m.note);
         meterParts.text.textContent = parts.join(" · ");
         meterEl.hidden = false;
-        // '지금 재생 중'의 듀엣 카드를 보이고, 이 듀엣 종류에 맞는 조작만 남긴다 (room.css)
+        // 플레이어 듀엣 버튼·탭에 불을 켜고, 이 듀엣 종류에 맞는 조작만 남긴다 (room.css)
         const kind = man.kind === "lr" ? "mix" : "studio";
         if (document.body.dataset.duet !== kind) {
             document.body.dataset.duet = kind;
-            if (duetChip) duetChip.hidden = false;
         }
     }
 
@@ -525,7 +523,6 @@ const Studio = (() => {
         if (meterEl && !meterEl.hidden) meterEl.hidden = true;
         if ("duet" in document.body.dataset) {
             delete document.body.dataset.duet;
-            if (duetChip) duetChip.hidden = true;
         }
     }
 

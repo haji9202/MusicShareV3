@@ -1,33 +1,37 @@
-{# 새 듀엣 만들기 (호스트 전용, 오른쪽 '듀엣' 패널 안에 늘 펼쳐 둔다).
-   링크 두 개 → 버튼 하나. 보컬 분석 듀엣은 '고급'으로 접어 둔다 #}
+{# 듀엣 만들기 (호스트 전용, '듀엣' 탭 왼쪽 칸).
+   ① 링크 두 개 ② 만드는 방식 두 가지 중 하나: DUET MIX(빠름) / 스튜디오 듀엣(보컬 분석) #}
 <section id="extraPanel" class="duet-make" aria-labelledby="studioTitle" aria-describedby="studioDesc">
-    <h3 id="studioTitle" class="sec-title">새 듀엣 만들기</h3>
-    <p id="studioDesc" class="sec-desc">같은 노래의 두 버전(원곡과 커버 등)을 넣으면 키와 박자를 맞춰서 재생목록에 넣어 줘요.</p>
+    <h3 id="studioTitle" class="col-title">듀엣 만들기</h3>
+    <p id="studioDesc" class="sec-desc">같은 노래의 두 버전(원곡과 커버 등)을 왼쪽·오른쪽 귀로 나눠 들어요.</p>
 
-    <div class="duet-urls">
-        <label class="duet-url">
-            <span class="duet-url-label"><span class="side-tag">L</span>왼쪽 귀<small>예: 원곡</small></span>
-            <input id="duetMainUrl" class="field" type="url" inputmode="url" enterkeyhint="next" placeholder="YouTube 곡 링크">
-        </label>
-        <label class="duet-url">
-            <span class="duet-url-label"><span class="side-tag side-r">R</span>오른쪽 귀<small>예: 커버</small></span>
-            <input id="duetSubUrl" class="field" type="url" inputmode="url" enterkeyhint="go" placeholder="YouTube 곡 링크">
-        </label>
+    <div class="step">
+        <h4 class="sec-title"><span class="sec-num">1</span>두 버전 고르기</h4>
+        <div class="duet-urls">
+            <label class="duet-url">
+                <span class="duet-url-label"><span class="side-tag">L</span>왼쪽 귀 · 메인<small>예: 원곡</small></span>
+                <input id="duetMainUrl" class="field" type="url" inputmode="url" enterkeyhint="next" placeholder="YouTube 곡 링크">
+            </label>
+            <label class="duet-url">
+                <span class="duet-url-label"><span class="side-tag side-r">R</span>오른쪽 귀 · 서브<small>예: 커버</small></span>
+                <input id="duetSubUrl" class="field" type="url" inputmode="url" enterkeyhint="go" placeholder="YouTube 곡 링크">
+            </label>
+        </div>
+        <p id="duetStatus" class="duet-status" role="status"></p>
     </div>
 
-    <button id="duetBtn" type="button" class="btn btn-primary btn-block"
-            title="두 곡을 받아 키와 박자를 맞춘 뒤, 각 브라우저에서 실시간으로 섞습니다">
-        <svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg>듀엣 만들기
-    </button>
-    <p id="duetStatus" class="duet-status" role="status"></p>
-
-    <details class="fold">
-        <summary>
-            <span>보컬 분석 듀엣</span><span class="chip">고급 · 몇 분 걸려요</span>
-            <svg class="icon fold-chev" aria-hidden="true"><use href="#i-chevron-down"/></svg>
-        </summary>
-        <div class="fold-body">
-            <p class="sec-desc">보컬을 분석해서 소절마다 번갈아 부르기, 높은 목소리 따라가기, 화음까지 쓸 수 있어요. 위의 두 링크를 그대로 써요.</p>
+    <div class="step">
+        <h4 class="sec-title"><span class="sec-num">2</span>만드는 방식</h4>
+        <div class="make-card">
+            <div class="make-head"><strong>DUET MIX</strong><span class="chip chip-accent">빠름 · 추천</span></div>
+            <p class="make-desc">키와 박자를 맞춘 뒤 각 브라우저가 실시간으로 섞어요. 키 맞춤은 재생 중에도 바꿀 수 있어요.</p>
+            <button id="duetBtn" type="button" class="btn btn-primary btn-block"
+                    title="원곡 두 개를 각 브라우저에서 실시간으로 섞습니다 (서버 부담 적음) · Enter">
+                <svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg>DUET MIX 만들기
+            </button>
+        </div>
+        <div class="make-card">
+            <div class="make-head"><strong>스튜디오 듀엣</strong><span class="chip">보컬 분석 · 몇 분 걸려요</span></div>
+            <p class="make-desc">보컬을 분석해 소절마다 번갈아 부르기, 높은 목소리 따라가기, 화음까지 쓸 수 있어요.</p>
             <div class="opt">
                 <span class="opt-label" id="studioSameLabel">두 곡이</span>
                 <div id="studioSame" class="seg" role="radiogroup" aria-labelledby="studioSameLabel">
@@ -45,7 +49,7 @@
             </div>
             <label class="switch-row"><span>화음 트랙 만들기</span><input id="studioHarmony" class="switch" type="checkbox" checked></label>
             <button id="studioBtn" type="button" class="btn btn-ghost btn-block"
-                    title="보컬 분리가 필요한 고급 기능. 서버에서 한 번 분석해 게스트와 공유합니다">보컬 분석 듀엣 만들기</button>
+                    title="보컬 분리가 필요한 고급 기능. 서버에서 한 번 분석해 게스트와 공유합니다">스튜디오 듀엣 만들기</button>
         </div>
-    </details>
+    </div>
 </section>

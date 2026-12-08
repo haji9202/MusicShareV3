@@ -10,6 +10,7 @@ const IS_HOST = ROLE === "host";
 const topbar           = byId("topbar");
 const netBanner        = byId("netBanner");
 const nowSection       = byId("nowSection");
+const playerBg         = nowSection.querySelector(".player-bg");
 const albumArtEl       = byId("albumArt");
 const nowEyebrowText   = byId("nowEyebrowText");
 const trackTitleEl     = byId("trackTitle");
@@ -418,6 +419,9 @@ function renderNow(state) {
             miniArt.innerHTML = icon("note");
         }
         updateArtColors(thumb);
+        // 플레이어 뒤에 앨범 아트를 흐리게 깐다
+        playerBg.style.setProperty("--cover-bg",
+            thumb ? `url(${JSON.stringify(new URL(thumb, location.href).href)})` : "none");
     }
     miniTitle.textContent = path ? trackName(path, meta) : "대기 중";
     miniArtist.textContent = path ? (meta.artist || "") : "";
@@ -642,9 +646,14 @@ function revealCurrent(state) {
     if (!row) return;
     const box = queueScroll.getBoundingClientRect(), r = row.getBoundingClientRect();
     if (r.top < box.top + 8 || r.bottom > box.bottom - 8) {
-        queueScroll.scrollBy({top: r.top - box.top - 80, behavior: "smooth"});
+        // 컴퓨터 화면은 통째로 배율(--fit)이 걸려 있어 화면 px 를 CSS px 로 바꿔서 스크롤
+        queueScroll.scrollBy({top: (r.top - box.top) / fitScale() - 80, behavior: "smooth"});
     }
 }
+
+// 컴퓨터 배치(1152×720 화면을 통째로 맞춤)인지, 그 배율은 얼마인지 (room.html 맨 앞 스크립트가 정함)
+const isCanvas = () => document.body.classList.contains("is-canvas");
+const fitScale = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--fit")) || 1;
 
 function isPanelScroll() {
     const o = getComputedStyle(queueScroll).overflowY;
@@ -1561,12 +1570,11 @@ if (IS_HOST) {
     });
 })();
 
-// === 미니 플레이어 (휴대폰·태블릿에서 재생 화면이 위로 지나가면) ===
-const narrow = matchMedia("(max-width: 899px)");
+// === 미니 플레이어 (휴대폰·세로 화면에서 재생 화면이 위로 지나가면) ===
 let transportVisible = true;
 
 function updateMini() {
-    const show = narrow.matches && !transportVisible && !!lastState?.current_file && !sessionClosed;
+    const show = !isCanvas() && !transportVisible && !!lastState?.current_file && !sessionClosed;
     if (miniPlayer.classList.contains("is-visible") === show) return;
     miniPlayer.classList.toggle("is-visible", show);
     document.body.classList.toggle("has-mini", show);
@@ -1578,15 +1586,15 @@ if ("IntersectionObserver" in window) {
         updateMini();
     }, {rootMargin: "-64px 0px 0px 0px", threshold: [0, 0.5, 1]}).observe(document.querySelector(".transport"));
 }
-narrow.addEventListener?.("change", updateMini);
+window.addEventListener("resize", updateMini);
 
 byId("miniOpen").addEventListener("click", () => {
     window.scrollTo({top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
 });
 
-// === 옆 패널 탭 (1199px 이하: 재생목록·듀엣 중 하나만 보임. 넓은 화면은 둘 다 보여서 탭이 숨는다) ===
+// === 오른쪽 탭: 재생목록 | 듀엣 (어느 화면이든 하나만 보인다) ===
 const sideTabs = [...document.querySelectorAll(".side-tab")];
-const wideLayout = matchMedia("(min-width: 1200px)");
+const smooth = () => matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
 
 function setSide(side, focusTab) {
     document.body.dataset.side = side;
@@ -1609,11 +1617,12 @@ for (const tab of sideTabs) {
 }
 setSide("queue");
 
-// 재생 화면의 '듀엣 재생 중' → 듀엣 조작으로
-byId("duetChip").addEventListener("click", () => {
-    if (!wideLayout.matches) setSide("duet");
+// 플레이어의 듀엣 버튼(헤드폰) → 듀엣 탭의 '듣는 방식'으로
+byId("duetJump").addEventListener("click", () => {
+    setSide("duet");
     const card = byId("duetCard");
-    card.scrollIntoView({block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+    if (isCanvas()) card.scrollIntoView({block: "nearest", behavior: smooth()});
+    else byId("tabDuet").scrollIntoView({block: "start", behavior: smooth()});
     card.focus({preventScroll: true});
 });
 
@@ -1645,6 +1654,7 @@ document.addEventListener("keydown", e => {
         seekTo(currentPosition() + (key === "ArrowLeft" ? -5 : 5));
     } else if (key === "/") {
         e.preventDefault();
+        setSide("queue");
         urlInput.focus();
         urlInput.scrollIntoView({block: "nearest"});
     }

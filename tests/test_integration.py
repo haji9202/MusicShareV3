@@ -49,9 +49,15 @@ class RoomIntegrationTest(unittest.TestCase):
         with self.guest.get(state["track_meta"]["first.mp3"]["thumbnail"]) as response:
             self.assertEqual(response.mimetype, "image/webp")
             self.assertEqual(response.data, cover.read_bytes())
-        # 듀엣 만들기는 호스트 화면에만 (오른쪽 '듀엣' 패널)
-        self.assertIn(b'id="duetBtn"', self.host.get(f"/room/{self.code}").data)
-        self.assertNotIn(b'id="duetBtn"', self.guest.get(f"/room/{self.code}").data)
+        # 오른쪽 '듀엣' 탭: 듀엣 만들기는 호스트만, 듣는 방식(좌우 표시)은 둘 다
+        host_page = self.host.get(f"/room/{self.code}").data
+        guest_page = self.guest.get(f"/room/{self.code}").data
+        self.assertIn(b'id="duetBtn"', host_page)
+        self.assertNotIn(b'id="duetBtn"', guest_page)
+        for page in (host_page, guest_page):
+            self.assertIn(b'id="duetJump"', page)
+            self.assertIn(b'id="duetCard"', page)
+            self.assertIn(b'id="studioMeter"', page)
 
     def test_playback_authority_and_studio_settings_are_room_scoped(self):
         self.add_track("first.mp3")

@@ -1,16 +1,12 @@
-{# 듀엣 곡을 재생하는 동안만 보이는 카드 (오른쪽 '듀엣' 패널 맨 위).
-   게스트는 좌우 표시만, 호스트는 듣는 방식까지 바꾼다. 바꾸면 게스트에게도 바로 적용 #}
+{# 듣는 방식 ('듀엣' 탭 오른쪽 칸). 게스트는 좌우 표시만, 호스트는 조작까지.
+   설정은 방 전체에 저장되어 지금 듀엣 곡과 다음 듀엣 곡에 바로 적용되고, 게스트에게도 같이 적용된다.
+   듀엣 곡이 재생 중이면 studio.js 가 body[data-duet="mix"|"studio"] 를 붙여 그 종류에 맞는 것만 남긴다 #}
 <section id="duetCard" class="duet-live" aria-labelledby="duetCardTitle" tabindex="-1">
     <div class="live-head">
-        <h3 id="duetCardTitle" class="sec-title">
-            <span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>지금 듀엣 재생 중
-        </h3>
-        {% if role == "host" %}
-        <button id="studioSwap" type="button" class="chip-toggle" aria-pressed="false" title="왼쪽·오른쪽 귀 바꾸기">
-            <svg class="icon" aria-hidden="true"><use href="#i-swap"/></svg>좌우 바꾸기
-        </button>
-        {% endif %}
+        <h3 id="duetCardTitle" class="col-title">듣는 방식</h3>
+        <span class="live-badge"><span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>듀엣 재생 중</span>
     </div>
+    <p class="sec-desc live-idle">{% if role == "host" %}듀엣 곡을 틀면 여기서 왼쪽·오른쪽에 무엇이 들리는지 보여요. 미리 바꿔 둔 설정은 듀엣 곡에 그대로 적용돼요.{% else %}호스트가 듀엣 곡을 틀면, 왼쪽·오른쪽 귀에 어떤 버전이 들리는지 여기서 보여 줘요.{% endif %}</p>
 
     <div id="studioMeter" class="studio-meter" hidden></div>
 
@@ -20,48 +16,46 @@
         <div id="studioMode" class="seg seg-grid" role="radiogroup" aria-labelledby="studioModeLabel">
             <label><input type="radio" name="studioMode" value="stereo" checked>좌우 고정</label>
             <label><input type="radio" name="studioMode" value="sweep">좌우 넘기기</label>
-            <label class="studio-only"><input type="radio" name="studioMode" value="alternate">소절 번갈아</label>
-            <label class="studio-only"><input type="radio" name="studioMode" value="follow">높은 목소리</label>
+            <label class="studio-only"><input type="radio" name="studioMode" value="alternate">소절 번갈아<small>스튜디오 듀엣</small></label>
+            <label class="studio-only"><input type="radio" name="studioMode" value="follow">높은 목소리<small>스튜디오 듀엣</small></label>
         </div>
     </div>
-    <button id="studioBoth" type="button" class="toggle" aria-pressed="false"
-            title="두 노래를 맞춘 채 겹쳐서 양쪽 귀에 똑같이 들려줍니다">
-        <svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg>두 버전 겹쳐 듣기
-    </button>
-
-    <details class="fold">
-        <summary><svg class="icon" aria-hidden="true"><use href="#i-tune"/></svg>세부 설정
-            <svg class="icon fold-chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary>
-        <div class="fold-body">
-            <div class="opt mix-only">
-                <span class="opt-label" id="duetKeyLabel">키</span>
-                <div id="duetKey" class="seg" role="radiogroup" aria-labelledby="duetKeyLabel">
-                    <label><input type="radio" name="duetKey" value="normal" checked>키 맞춤</label>
-                    <label><input type="radio" name="duetKey" value="formant">톤 유지</label>
-                    <label><input type="radio" name="duetKey" value="off">원키</label>
-                </div>
-            </div>
-            <div class="sliders">
-                <label class="slider"><span>좌우 폭</span><output id="studioPanVal" for="studioPan">100%</output>
-                    <input id="studioPan" class="range" type="range" min="0" max="1" step="0.05" value="1"></label>
-                <label class="slider"><span>넘기기 주기</span><output id="studioSweepVal" for="studioSweep">16초</output>
-                    <input id="studioSweep" class="range" type="range" min="4" max="60" value="16"></label>
-                <label class="slider studio-only"><span>쉬는 쪽 음량</span><output id="studioOtherVal" for="studioOther">15%</output>
-                    <input id="studioOther" class="range" type="range" min="0" max="1" step="0.05" value="0.15"></label>
-                <label class="slider studio-only"><span>화음 음량</span><output id="studioHarmVal" for="studioHarm">35%</output>
-                    <input id="studioHarm" class="range" type="range" min="0" max="1" step="0.05" value="0.35"></label>
-            </div>
-            <div class="switch-list studio-only">
-                <label class="switch-row"><span>성량 맞춤<small>작은 쪽 목소리를 키워요</small></span>
-                    <input id="studioLoud" class="switch" type="checkbox"></label>
-                <label class="switch-row"><span>코러스 메꾸기<small>메인이 쉴 때 다른 쪽을 올려요</small></span>
-                    <input id="studioChorus" class="switch" type="checkbox"></label>
-            </div>
-            <button id="duetExportBtn" type="button" class="btn btn-ghost btn-block mix-only"
-                    title="재생 중인 듀엣을 지금 설정 그대로 브라우저에서 WAV 파일로 만듭니다">
-                <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>WAV 파일로 저장
-            </button>
+    <div class="toggle-row">
+        <button id="studioSwap" type="button" class="toggle" aria-pressed="false" title="왼쪽·오른쪽 귀 바꾸기">
+            <svg class="icon" aria-hidden="true"><use href="#i-swap"/></svg>좌우 바꾸기
+        </button>
+        <button id="studioBoth" type="button" class="toggle" aria-pressed="false"
+                title="두 노래를 맞춘 채 겹쳐서 양쪽 귀에 똑같이 들려줍니다">
+            <svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg>동시 음향
+        </button>
+    </div>
+    <div class="opt mix-only">
+        <span class="opt-label" id="duetKeyLabel">키 <small>DUET MIX</small></span>
+        <div id="duetKey" class="seg" role="radiogroup" aria-labelledby="duetKeyLabel">
+            <label><input type="radio" name="duetKey" value="normal" checked>키 맞춤</label>
+            <label><input type="radio" name="duetKey" value="formant">톤 유지</label>
+            <label><input type="radio" name="duetKey" value="off">원키</label>
         </div>
-    </details>
+    </div>
+    <div class="sliders">
+        <label class="slider"><span>좌우 폭</span><output id="studioPanVal" for="studioPan">100%</output>
+            <input id="studioPan" class="range" type="range" min="0" max="1" step="0.05" value="1"></label>
+        <label class="slider"><span>넘기기 주기</span><output id="studioSweepVal" for="studioSweep">16초</output>
+            <input id="studioSweep" class="range" type="range" min="4" max="60" value="16"></label>
+        <label class="slider studio-only"><span>쉬는 쪽 음량</span><output id="studioOtherVal" for="studioOther">15%</output>
+            <input id="studioOther" class="range" type="range" min="0" max="1" step="0.05" value="0.15"></label>
+        <label class="slider studio-only"><span>화음 음량</span><output id="studioHarmVal" for="studioHarm">35%</output>
+            <input id="studioHarm" class="range" type="range" min="0" max="1" step="0.05" value="0.35"></label>
+    </div>
+    <div class="switch-list studio-only">
+        <label class="switch-row"><span>성량 맞춤<small>작은 쪽 목소리를 키워요</small></span>
+            <input id="studioLoud" class="switch" type="checkbox"></label>
+        <label class="switch-row"><span>코러스 메꾸기<small>메인이 쉴 때 다른 쪽을 올려요</small></span>
+            <input id="studioChorus" class="switch" type="checkbox"></label>
+    </div>
+    <button id="duetExportBtn" type="button" class="btn btn-ghost btn-block duet-export"
+            title="재생 중인 DUET MIX 를 지금 설정 그대로 브라우저에서 WAV 파일로 만듭니다">
+        <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>WAV 파일로 저장
+    </button>
     {% endif %}
 </section>
