@@ -122,10 +122,15 @@ class RoomIntegrationTest(unittest.TestCase):
 
     def test_duet_mix_publishes_browser_mix_manifest_and_sources(self):
         """DUET MIX 는 서버에서 섞지 않고 원곡 두 개 + 설정 파일(.duet)을 올린다"""
+        # 서버는 링크에서 영상 ID 만 남긴 표준 주소로 받는다 (다른 주소면 KeyError 로 실패)
+        titles = {"https://www.youtube.com/watch?v=MainSong001": "Main",
+                  "https://www.youtube.com/watch?v=CoverSong01": "Cover"}
+
         def source(url, directory, name, **options):
+            title = titles[url]
             path = Path(directory) / (name + ".mp3")
-            path.write_bytes(b"ID3" + url.encode())
-            return str(path), {"title": url, "artist": "테스트", "duration": 16, "cover": None}
+            path.write_bytes(b"ID3" + title.encode())
+            return str(path), {"title": title, "artist": "테스트", "duration": 16, "cover": None}
 
         def plan(main, sub, *, progress):
             return {"version": 1, "kind": "lr", "duration": 16.0, "main_key": "C major",
@@ -134,7 +139,9 @@ class RoomIntegrationTest(unittest.TestCase):
                     "align": {"align_mode": "linear"}}
 
         with patch.object(music, "download_track", source), patch("duet.plan_lr_duet", plan),                 patch("duet.make_lr_duet", side_effect=AssertionError("서버 믹스 금지")),                 patch.object(music, "run_async", lambda fn, *args: fn(*args)):
-            result = self.host.post(f"/api/duet/{self.code}", json={"main_url": "Main", "sub_url": "Cover"})
+            result = self.host.post(f"/api/duet/{self.code}", json={
+                "main_url": "https://youtu.be/MainSong001?si=share",
+                "sub_url": "https://music.youtube.com/watch?v=CoverSong01&list=RDAMVMCoverSong01"})
             self.assertEqual(result.status_code, 200)
         state = self.state()
         self.assertFalse(state["is_loading"])

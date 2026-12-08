@@ -15,7 +15,7 @@ from flask import (
     session, redirect, url_for
 )
 
-from audio_download import COVER_TYPES, VIDEO_ID, download_track, list_playlist
+from audio_download import COVER_TYPES, VIDEO_ID, TrackRejected, download_track, list_playlist
 from automix import automix_make_next_track
 
 app = Flask(__name__)
@@ -454,7 +454,8 @@ def load_worker(code, url):
         file_path, metadata = download_track(url, os.path.join(DATA_DIR, code), f"track_{uuid.uuid4().hex[:8]}")
     except Exception as e:
         print("DOWNLOAD ERROR:", e)
-        update_room(code, load_error="곡을 가져오지 못했습니다. URL과 영상의 공개 상태를 확인해 주세요.")
+        update_room(code, load_error=str(e) if isinstance(e, TrackRejected)
+                    else "곡을 가져오지 못했습니다. URL과 영상의 공개 상태를 확인해 주세요.")
         change_loading(code, -1)
         return
 
@@ -475,18 +476,55 @@ LIST_ID = re.compile(r"[A-Za-z0-9_-]{2,64}")
 PRIVATE_LISTS = ("WL", "LL", "LM")
 PRIVATE_LIST_MESSAGE = ("'나중에 볼 동영상'·'좋아요'·'내 믹스' 같은 본인 목록은 유튜브 로그인이 필요해서 "
                         "가져올 수 없어요. 공개(또는 일부 공개) 재생목록이나 추천 믹스 링크를 넣어 주세요.")
+NOT_YOUTUBE_MESSAGE = "유튜브 곡 링크나 플레이리스트 링크만 넣을 수 있어요."
+DUET_URL_MESSAGE = "메인/서브 칸에는 유튜브 곡 링크를 넣어 주세요."
+# 영상 ID 가 주소 경로에 들어가는 형식: /shorts/<ID>, /live/<ID>, /embed/<ID>, /v/<ID>, /e/<ID>
+VIDEO_PATHS = ("shorts", "live", "embed", "v", "e")
+
+
+def _youtube_parts(url):
+    """유튜브 주소면 (urlsplit 결과, 호스트), 아니면 None.
+    'youtu.be/…' 처럼 https:// 없이 붙여 넣은 주소도 받는다."""
+    text = str(url or "").strip()
+    if "://" not in text:
+        text = "https://" + text
+    try:
+        parts = urlsplit(text)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or host not in YOUTUBE_HOSTS:
+        return None
+    return parts, host
+
+
+def youtube_video_url(url):
+    """곡 하나 링크 → 영상 ID 만 남긴 표준 주소 https://www.youtube.com/watch?v=<ID>.
+    유튜브 영상 링크가 아니면 None. 서버는 이렇게 다시 만든 주소만 yt-dlp 에 넘긴다
+    (방을 만든 사람이 다른 사이트나 서버 내부망 주소를 서버에게 대신 요청하게 하지 못하도록)."""
+    found = _youtube_parts(url)
+    if not found:
+        return None
+    parts, host = found
+    path = [p for p in parts.path.split("/") if p]
+    if host == "youtu.be":
+        video = path[0] if len(path) == 1 else ""
+    elif path == ["watch"]:
+        video = (parse_qs(parts.query).get("v") or [""])[0]
+    elif len(path) == 2 and path[0] in VIDEO_PATHS:
+        video = path[1]
+    else:
+        return None
+    return f"https://www.youtube.com/watch?v={video}" if VIDEO_ID.fullmatch(video) else None
 
 
 def youtube_playlist(url):
     """유튜브 링크에 목록(list=)이 있으면 {"list": 목록 ID, "video": 함께 있는 영상 ID 또는 None}.
     watch?v=X&list=Y 처럼 둘 다 있으면 목록을 우선한다 (추천 믹스 RD… 도 목록 전체)."""
-    try:
-        parts = urlsplit(str(url).strip())
-    except ValueError:
+    found = _youtube_parts(url)
+    if not found:
         return None
-    host = (parts.hostname or "").lower()
-    if parts.scheme not in ("http", "https") or host not in YOUTUBE_HOSTS:
-        return None
+    parts, host = found
     query = parse_qs(parts.query)
     pid = (query.get("list") or [""])[0]
     if not LIST_ID.fullmatch(pid):
@@ -1232,6 +1270,10 @@ def api_load(code):
         # 본인 목록에 딸린 곡 링크면 그 한 곡만 넣고 이유를 알려 준다
         update_room(code, playlist_status="본인 목록(로그인 필요)은 가져올 수 없어서 이 곡만 넣었어요")
         url, found = f"https://www.youtube.com/watch?v={found['video']}", None
+    elif not found:
+        url = youtube_video_url(url)
+        if not url:
+            return jsonify({"error": NOT_YOUTUBE_MESSAGE}), 400
 
     update_room(code, load_error=None)
     change_loading(code, +1)
@@ -1263,16 +1305,26 @@ def api_remove_pending(code):
 # DUET MIX
 # ============================
 
+def duet_urls(data):
+    """듀엣 요청의 메인/서브 링크 → (메인 주소, 서브 주소, 오류 메시지 또는 None)"""
+    main_url = str(data.get("main_url") or "").strip()
+    sub_url = str(data.get("sub_url") or "").strip()
+    if not main_url or not sub_url:
+        return None, None, "메인/서브 URL을 모두 입력하세요"
+    main_url, sub_url = youtube_video_url(main_url), youtube_video_url(sub_url)
+    if not main_url or not sub_url:
+        return None, None, DUET_URL_MESSAGE
+    return main_url, sub_url, None
+
+
 @app.route("/api/duet/<code>", methods=["POST"])
 def api_duet(code):
     if not is_host(code):
         return jsonify({"error": "host only"}), 403
 
-    data = request.json or {}
-    main_url = (data.get("main_url") or "").strip()
-    sub_url = (data.get("sub_url") or "").strip()
-    if not main_url or not sub_url:
-        return jsonify({"error": "메인/서브 URL을 모두 입력하세요"}), 400
+    main_url, sub_url, error = duet_urls(request.json or {})
+    if error:
+        return jsonify({"error": error}), 400
 
     if not get_room(code):
         return jsonify({"error": "no room"}), 404
@@ -1292,10 +1344,9 @@ def api_studio(code):
     if not is_host(code):
         return jsonify({"error": "host only"}), 403
     data = request.json or {}
-    main_url = (data.get("main_url") or "").strip()
-    sub_url = (data.get("sub_url") or "").strip()
-    if not main_url or not sub_url:
-        return jsonify({"error": "메인/서브 URL을 모두 입력하세요"}), 400
+    main_url, sub_url, error = duet_urls(data)
+    if error:
+        return jsonify({"error": error}), 400
     key_match = data.get("key_match", "formant")
     if key_match not in ("formant", "normal", "off"):
         key_match = "formant"
