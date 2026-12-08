@@ -1109,6 +1109,7 @@ body.has-mini { --toast-lift: 72px; }
 @media (min-width: 900px) {
     body.room-page {
         --gutter: clamp(28px, 2.2vw, 56px);
+        --queue-w: clamp(380px, 24vw, 480px);
         /* 틀(2560px)보다 넓은 화면에서 틀 바깥 남는 폭 */
         --frame-out: max(0px, (100vw - 2560px) / 2);
         height: 100dvh;
@@ -1121,7 +1122,7 @@ body.has-mini { --toast-lift: 72px; }
         flex: 1;
         min-height: 0;
         display: grid;
-        grid-template-columns: minmax(0, 1fr) clamp(380px, 32vw, 640px);
+        grid-template-columns: minmax(0, 1fr) var(--queue-w);
         gap: clamp(24px, 3vw, 64px);
         padding: 4px var(--gutter) 24px;
     }
@@ -1183,9 +1184,6 @@ body.has-mini { --toast-lift: 72px; }
     .now-body { max-width: 680px; }
     .now-title { font-size: clamp(32px, 1.9vw, 46px); }
     .now-artist { font-size: 17px; }
-    .queue-top { padding: 24px 24px 8px; }
-    .queue-scroll { padding: 4px 14px 20px; }
-    .track-thumb { width: 48px; height: 48px; }
 }
 
 /* 넓은 화면: 알림은 재생 버튼을 가리지 않게 오른쪽 아래(재생목록 위) */
@@ -1195,7 +1193,8 @@ body.has-mini { --toast-lift: 72px; }
         /* 재생목록 패널 오른쪽 끝에 맞춘다 */
         right: calc(var(--frame-out) + var(--gutter) + 12px);
         bottom: 36px;
-        width: min(420px, calc(100vw - 80px));
+        /* 재생목록 패널 안쪽 폭에 맞춘다 */
+        width: calc(var(--queue-w) - 24px);
         align-items: stretch;
         transform: none;
         transition: right var(--dur-3) var(--ease);

@@ -22,14 +22,7 @@
 </header>
 
 <main class="landing">
-    <section class="hero" aria-labelledby="heroTitle">
-        <p class="hero-eyebrow">
-            <span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>
-            실시간 음악 동기화 플레이어
-        </p>
-        <h1 id="heroTitle" class="hero-title">같은 노래를,<br><span class="hero-accent">같은 순간에.</span></h1>
-        <p class="hero-text">방을 만들고 YouTube 링크를 넣으면, 들어온 모두가 같은 위치에서 함께 들어요.</p>
-    </section>
+    <h1 class="sr-only">hajiMusicShareV3 — 함께 듣는 음악</h1>
 
     <section class="action-card" aria-label="시작하기">
         {% if notice %}
@@ -78,21 +71,6 @@
             <p id="joinState" class="join-state" aria-live="polite"></p>
         </form>
     </section>
-
-    <ul class="features" role="list">
-        <li class="feature">
-            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg></span>
-            <div><strong>링크만 붙여 넣기</strong><span>곡 · 플레이리스트 · 추천 믹스</span></div>
-        </li>
-        <li class="feature">
-            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-sync"/></svg></span>
-            <div><strong>모두 같은 위치로</strong><span>호스트가 넘기면 다 같이 넘어가요</span></div>
-        </li>
-        <li class="feature">
-            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-wave"/></svg></span>
-            <div><strong>오토믹스 · 듀엣</strong><span>곡 사이를 잇고, 두 버전을 좌우로</span></div>
-        </li>
-    </ul>
 </main>
 
 <footer class="landing-foot">로그인 없이 바로 · 휴대폰, 태블릿, 컴퓨터 어디서나</footer>
