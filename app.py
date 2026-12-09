@@ -39,6 +39,9 @@ ROOM_LOCK = Lock()
 # MUSICSHARE_ONE_PAGE_PER_IP=0 으로 끈다.
 ONE_PAGE_PER_IP = os.environ.get("MUSICSHARE_ONE_PAGE_PER_IP", "1") != "0"
 PAGE_TTL = 15.0       # 이 시간 동안 상태 요청이 없으면 그 페이지는 닫힌 것으로 본다
+NAME_MAX = 16         # 닉네임 최대 글자 수
+AWAY_AFTER = 15.0     # 이 시간 동안 상태 요청이 없으면 참가자 목록에 '자리 비움'
+MEMBER_DROP = 180.0   # 이 시간 동안 없으면 목록에서 뺀다 (백그라운드 탭은 1분에 한 번만 깨기도 함)
 HOST_GRACE = 30.0     # 호스트 페이지가 이 시간 동안 없으면 방과 파일을 지운다 (새로고침 여유)
 ORPHAN_AGE = 60.0     # 방이 없는 data 폴더는 이 시간이 지나면 지운다
 # 이 시간 동안 노래를 틀지 않으면(재생도, 곡 받는 중도 아니면) 방과 파일을 지운다.
@@ -203,6 +206,75 @@ def is_host(code):
     return session.get("role") == "host" and session.get("room") == code
 
 
+# ============================
+# 닉네임 · 참가자 목록
+# ============================
+# 브라우저마다 session["mid"] (비밀) 로 구분하고, 화면에는 따로 만든 공개 id(pid)만 보낸다.
+# room["members"] = {mid: {"pid", "name", "named", "host", "joined", "seen"}}
+
+def clean_name(raw):
+    """닉네임 정리: 줄바꿈·연속 공백을 한 칸으로, 보이지 않는 문자 제거. 잘못되면 ValueError(안내 문구)."""
+    name = " ".join(str(raw or "").split())
+    name = "".join(ch for ch in name if ch.isprintable())
+    if not name:
+        raise ValueError("닉네임을 입력해 주세요 (공백만은 안 돼요)")
+    if len(name) > NAME_MAX:
+        raise ValueError(f"닉네임은 {NAME_MAX}자까지 쓸 수 있어요")
+    return name
+
+
+def unique_name(room, name, mid):
+    """같은 방에 같은 이름이 있으면 '이름 (2)', '이름 (3)' … 으로 구분"""
+    taken = {m["name"].casefold() for k, m in room.get("members", {}).items() if k != mid}
+    if name.casefold() not in taken:
+        return name
+    n = 2
+    while f"{name} ({n})".casefold() in taken:
+        n += 1
+    return f"{name} ({n})"
+
+
+def member_id():
+    mid = session.get("mid")
+    if not mid:
+        mid = session["mid"] = uuid.uuid4().hex
+    return mid
+
+
+def touch_member(room, mid, host, now, name=None):
+    """ROOM_LOCK 안에서: 참가자 등록·하트비트. name 을 주면 그 이름으로 (중복이면 번호)."""
+    members = room.setdefault("members", {})
+    m = members.get(mid)
+    if m is None:
+        # 잠깐 목록에서 빠졌다 돌아온 사람은 이 브라우저 세션에 기억해 둔 이름으로
+        remembered = session.get("nick") if name is None else None
+        default = "호스트" if host else f"참가자 {sum(not x['host'] for x in members.values()) + 1}"
+        m = members[mid] = {"pid": uuid.uuid4().hex[:10], "name": unique_name(room, remembered or default, mid),
+                            "named": bool(remembered), "host": host, "joined": now, "seen": now}
+    m["seen"] = now
+    m["host"] = host or m["host"]
+    if name is not None:
+        m["name"] = unique_name(room, name, mid)
+        m["named"] = True
+        session["nick"] = name
+    return m
+
+
+def prune_members(room, now):
+    members = room.get("members", {})
+    for mid in [k for k, m in members.items() if now - m["seen"] > MEMBER_DROP]:
+        del members[mid]
+
+
+def members_view(room, mid, now):
+    """호스트 먼저, 그다음 들어온 순서"""
+    out = []
+    for k, m in sorted(room.get("members", {}).items(), key=lambda kv: (not kv[1]["host"], kv[1]["joined"])):
+        out.append({"id": m["pid"], "name": m["name"], "named": m["named"], "host": m["host"], "me": k == mid,
+                    "away": now - m["seen"] > AWAY_AFTER})
+    return out
+
+
 def create_room(host_ip=None):
     with ROOM_LOCK:
         code = generate_room_code()
@@ -232,6 +304,7 @@ def create_room(host_ip=None):
             "duet_status": None,
             "stems": {},                       # 스튜디오 듀엣 스템 파일 이름 -> 경로
             "studio": dict(STUDIO_DEFAULT),
+            "members": {},                     # 참가자 (닉네임 · 접속 상태)
             "host_ip": host_ip,
             "host_seen": time.time(),          # 호스트 페이지가 마지막으로 상태를 받은 시각
             "last_active": time.time(),        # 마지막으로 노래를 틀거나 곡을 받던 시각 (IDLE_LIMIT)
@@ -876,9 +949,28 @@ def landing():
     return render_template("landing.html", notice=message)
 
 
+def requested_name(source):
+    """폼의 닉네임. 없으면 None (방 안에서 다시 묻는다), 잘못되면 ValueError"""
+    raw = source.get("name")
+    return None if raw is None else clean_name(raw)
+
+
+def set_member_name(code, name, host):
+    """방에 들어올 때 닉네임 등록 (이름이 없으면 기본 이름으로 자리만)"""
+    mid, now = member_id(), time.time()
+    with ROOM_LOCK:
+        room = ROOMS.get(code)
+        if room is not None:
+            touch_member(room, mid, host, now, name)
+
+
 @app.route("/host")
 def host():
     ip, now = client_ip(), time.time()
+    try:
+        name = requested_name(request.args)
+    except ValueError as e:
+        return landing_error(str(e), status=400)
     if ONE_PAGE_PER_IP:
         with ROOM_LOCK:
             page = PAGES.get(ip)
@@ -888,11 +980,14 @@ def host():
         if hosted:
             # 호스트가 탭을 닫았다가 30초 안에 돌아온 경우: 새 방 대신 원래 방으로
             if is_host(hosted):
+                if name is not None:
+                    set_member_name(hosted, name, True)
                 return redirect(url_for("room_page", code=hosted))
             return landing_error(MSG_ALREADY_HOSTING)
     room = create_room(host_ip=ip)
     session["role"] = "host"
     session["room"] = room
+    set_member_name(room, name, True)
     return redirect(url_for("room_page", code=room))
 
 
@@ -905,6 +1000,10 @@ def join():
         else:
             message = "방 코드를 다시 확인해 주세요."
         return render_template("landing.html", join_error=message, entered_code=code), 404
+    try:
+        name = requested_name(request.form)
+    except ValueError as e:
+        return landing_error(str(e), status=400, code=code)
     ip, now = client_ip(), time.time()
     if ONE_PAGE_PER_IP:
         with ROOM_LOCK:
@@ -919,6 +1018,7 @@ def join():
     if not is_host(code):
         session["role"] = "guest"
         session["room"] = code
+    set_member_name(code, name, is_host(code))
     return redirect(url_for("room_page", code=code))
 
 
@@ -1111,6 +1211,14 @@ def api_leave(code):
         page = PAGES.get(ip)
         if page and page["room"] == code and page["client"] in (client, None):
             del PAGES[ip]
+        room = ROOMS.get(code)
+        mid = session.get("mid")
+        if room is not None and mid in room.get("members", {}):
+            if exit_room and not is_host(code):
+                del room["members"][mid]                       # '나가기' → 목록에서 바로 빠짐
+            else:
+                # 탭 닫기·새로고침: 곧 돌아오지 않으면 '자리 비움' 으로 보이게
+                room["members"][mid]["seen"] = min(room["members"][mid]["seen"], time.time() - AWAY_AFTER - 1)
     if exit_room and not is_host(code):
         session.pop("room", None)
         session.pop("role", None)
@@ -1140,8 +1248,35 @@ def api_state(code):
             PAGES[ip] = {"client": client, "room": code, "seen": now}
         if host:
             live["host_seen"] = now
+        mid = member_id()
+        me = touch_member(live, mid, host, now)
+        prune_members(live, now)
+        members = members_view(live, mid, now)
+        me = {"id": me["pid"], "name": me["name"], "named": me["named"], "host": me["host"]}
         room = copy.deepcopy(live)
-    return jsonify(client_view(room))
+    view = client_view(room)
+    view["members"] = members
+    view["me"] = me
+    return jsonify(view)
+
+
+@app.route("/api/name/<code>", methods=["POST"])
+def api_name(code):
+    """방 안에서 닉네임 바꾸기 (자기 이름만)"""
+    data = request.get_json(silent=True) or {}
+    try:
+        name = clean_name(data.get("name"))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    mid = session.get("mid")
+    with ROOM_LOCK:
+        room = ROOMS.get(code)
+        if room is None:
+            return jsonify({"error": "no room"}), 404
+        if mid not in room.get("members", {}):
+            return jsonify({"error": "이 방 참가자만 이름을 바꿀 수 있어요"}), 403
+        m = touch_member(room, mid, room["members"][mid]["host"], time.time(), name)
+        return jsonify({"ok": True, "name": m["name"]})
 
 
 @app.route("/api/set_state/<code>", methods=["POST"])

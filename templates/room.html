@@ -134,6 +134,10 @@
                         aria-controls="duetPanel" aria-selected="false" tabindex="-1">
                     듀엣<span class="tab-dot" aria-hidden="true"></span>
                 </button>
+                <button id="tabPeople" type="button" class="side-tab" role="tab" data-side="people"
+                        aria-controls="peoplePanel" aria-selected="false" tabindex="-1">
+                    참가자<span id="peopleTabCount" class="tab-count"></span>
+                </button>
             </div>
 
             <div class="room-bar" id="topbar">
@@ -219,6 +223,18 @@
                 {% endif %}
                 <div class="duet-col duet-col-live">{% include "duet_controls.html" %}</div>
             </section>
+
+            <!-- 참가자: 닉네임 · 호스트 · 나 · 접속 상태 -->
+            <section class="people-side" id="peoplePanel" role="tabpanel" aria-labelledby="tabPeople">
+                <div class="people-head">
+                    <h3 class="col-title">참가자 <span id="peopleCount" class="people-count"></span></h3>
+                    <button id="renameBtn" type="button" class="btn btn-ghost btn-sm">
+                        <svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>이름 바꾸기
+                    </button>
+                </div>
+                <p class="sec-desc">15초 넘게 연결이 없으면 '자리 비움'으로 바뀌고, 3분이 지나면 목록에서 빠져요.</p>
+                <ul id="peopleList" class="people-list" role="list"></ul>
+            </section>
         </div>
     </section>
 </div>
@@ -271,6 +287,21 @@
 </div>
 
 <!-- 방이 끝났거나, 같은 IP 에서 다른 페이지가 열려 있을 때 -->
+<div id="nameModal" class="modal" hidden>
+    <form id="nameForm" class="modal-card" role="dialog" aria-modal="true" aria-labelledby="nameTitle"
+          aria-describedby="nameText" novalidate>
+        <h2 id="nameTitle" class="modal-title">닉네임 정하기</h2>
+        <p id="nameText" class="modal-text">방 사람들에게 보일 이름이에요. 같은 이름이 있으면 뒤에 번호가 붙어요.</p>
+        <input id="nameInput" class="field name-input" type="text" maxlength="16" autocomplete="nickname"
+               placeholder="1~16자" enterkeyhint="done" spellcheck="false" aria-describedby="nameError">
+        <p id="nameError" class="name-error" role="alert"></p>
+        <div class="modal-actions">
+            <button id="nameCancel" type="button" class="btn btn-ghost btn-lg">취소</button>
+            <button id="nameSave" type="submit" class="btn btn-primary btn-lg">저장</button>
+        </div>
+    </form>
+</div>
+
 <div id="sessionNotice" class="modal" hidden>
     <div class="modal-card session-card" role="alertdialog" aria-modal="true" aria-labelledby="sessionNoticeTitle" aria-describedby="sessionNoticeText">
         <div class="session-icon"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg></div>
