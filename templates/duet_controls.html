@@ -1,6 +1,6 @@
 {# 듣는 방식 ('듀엣' 탭 오른쪽 칸). 게스트는 좌우 표시만, 호스트는 조작까지.
    설정은 방 전체에 저장되어 지금 듀엣 곡과 다음 듀엣 곡에 바로 적용되고, 게스트에게도 같이 적용된다.
-   듀엣 곡이 재생 중이면 studio.js 가 body[data-duet="mix"|"studio"] 를 붙여 그 종류에 맞는 것만 남긴다 #}
+   듀엣 곡이 재생 중이면 studio.js 가 body[data-duet="mix"|"studio"|"onebacking"|"swap"] 를 붙여 그 종류에 맞는 것만 남긴다 #}
 <section id="duetCard" class="duet-live" aria-labelledby="duetCardTitle" tabindex="-1">
     <div class="live-head">
         <h3 id="duetCardTitle" class="col-title">듣는 방식</h3>
@@ -11,7 +11,19 @@
     <div id="studioMeter" class="studio-meter" hidden></div>
 
     {% if role == "host" %}
-    <div class="opt">
+    <div class="opt ob-only">
+        <span class="opt-label" id="studioPlaceLabel">목소리 위치 <small>반주 하나로</small></span>
+        <div id="studioPlace" class="seg" role="radiogroup" aria-labelledby="studioPlaceLabel">
+            <label><input type="radio" name="studioPlace" value="lr" checked>좌우<small>메인 L · 서브 R</small></label>
+            <label><input type="radio" name="studioPlace" value="center">가운데<small>둘 다 가운데</small></label>
+        </div>
+    </div>
+    <label class="slider swap-only"><span>보컬 위치 <small>VOCAL SWAP · 박 단위</small></span>
+        <output id="studioVshiftVal" for="studioVshift">자동</output>
+        <input id="studioVshift" class="range" type="range" min="-32" max="32" step="1" value="0"
+               aria-describedby="studioVshiftHint"></label>
+    <p id="studioVshiftHint" class="sec-desc swap-only">가운데가 자동으로 찾은 위치예요. 오른쪽으로 밀면 보컬이 늦게 나와요.</p>
+    <div class="opt voices-only">
         <span class="opt-label" id="studioModeLabel">듣는 방식</span>
         <div id="studioMode" class="seg seg-grid" role="radiogroup" aria-labelledby="studioModeLabel">
             <label><input type="radio" name="studioMode" value="stereo" checked>좌우 고정</label>
@@ -20,7 +32,7 @@
             <label class="studio-only"><input type="radio" name="studioMode" value="follow">높은 목소리<small>스튜디오 듀엣</small></label>
         </div>
     </div>
-    <div class="toggle-row">
+    <div class="toggle-row voices-only">
         <button id="studioSwap" type="button" class="toggle" aria-pressed="false" title="왼쪽·오른쪽 귀 바꾸기">
             <svg class="icon" aria-hidden="true"><use href="#i-swap"/></svg>좌우 바꾸기
         </button>
@@ -30,7 +42,7 @@
         </button>
     </div>
     <div class="opt mix-only">
-        <span class="opt-label" id="duetKeyLabel">키 <small>DUET MIX</small></span>
+        <span class="opt-label" id="duetKeyLabel">키 <small>DUET MIX · 보컬 분리</small></span>
         <div id="duetKey" class="seg" role="radiogroup" aria-labelledby="duetKeyLabel">
             <label><input type="radio" name="duetKey" value="normal" checked>키 맞춤</label>
             <label><input type="radio" name="duetKey" value="formant">톤 유지</label>
@@ -38,9 +50,9 @@
         </div>
     </div>
     <div class="sliders">
-        <label class="slider"><span>좌우 폭</span><output id="studioPanVal" for="studioPan">100%</output>
+        <label class="slider voices-only"><span>좌우 폭</span><output id="studioPanVal" for="studioPan">100%</output>
             <input id="studioPan" class="range" type="range" min="0" max="1" step="0.05" value="1"></label>
-        <label class="slider"><span>넘기기 주기</span><output id="studioSweepVal" for="studioSweep">16초</output>
+        <label class="slider voices-only"><span>넘기기 주기</span><output id="studioSweepVal" for="studioSweep">16초</output>
             <input id="studioSweep" class="range" type="range" min="4" max="60" value="16"></label>
         <label class="slider studio-only"><span>쉬는 쪽 음량</span><output id="studioOtherVal" for="studioOther">15%</output>
             <input id="studioOther" class="range" type="range" min="0" max="1" step="0.05" value="0.15"></label>
@@ -54,7 +66,7 @@
             <input id="studioChorus" class="switch" type="checkbox"></label>
     </div>
     <button id="duetExportBtn" type="button" class="btn btn-ghost btn-block duet-export"
-            title="재생 중인 DUET MIX 를 지금 설정 그대로 브라우저에서 WAV 파일로 만듭니다">
+            title="재생 중인 듀엣 곡(DUET MIX · VOCAL SWAP · 반주 하나로)을 지금 설정 그대로 브라우저에서 WAV 파일로 만듭니다">
         <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>WAV 파일로 저장
     </button>
     {% endif %}

@@ -12,3 +12,6 @@ pedalboard
 torch
 torchaudio
 demucs
+
+# VOCAL SWAP · 반주 하나로: 분리한 보컬/반주를 곡마다 MP3 로 저장해 다시 씀 (stem_cache/)
+soundfile>=0.12
