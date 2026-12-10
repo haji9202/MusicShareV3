@@ -1060,9 +1060,117 @@ function renderState(state, previous) {
     updateWelcome(state);
     Studio.onState(state);
     Studio.setBusy(duetRunning(state));
+    renderPeople(state, previous);
     updateMini();
     if (previous) announce(state, previous);
 }
+
+// === 참가자 목록 · 닉네임 ===
+const NICK_KEY = "hajiNickname";
+const peopleList = byId("peopleList");
+const nameModal = byId("nameModal");
+const nameInput = byId("nameInput");
+const nameError = byId("nameError");
+let peopleKey = "";
+let nameAsked = false;
+let nameRequired = false;
+
+function savedNick() {
+    try { return (localStorage.getItem(NICK_KEY) || "").replace(/\s+/g, " ").trim(); } catch (e) { return ""; }
+}
+
+function personRow(p) {
+    const initial = escHtml([...p.name][0] || "?");
+    const badges = (p.host ? `<span class="chip chip-accent">호스트</span>` : "")
+                 + (p.me ? `<span class="chip">나</span>` : "");
+    return `<li class="person${p.me ? " is-me" : ""}${p.away ? " is-away" : ""}" data-id="${escHtml(p.id)}">
+        <span class="person-avatar" aria-hidden="true">${initial}</span>
+        <span class="person-main">
+            <span class="person-name" title="${escHtml(p.name)}">${escHtml(p.name)}</span>
+            <span class="person-status">${p.away ? "자리 비움" : "접속 중"}</span>
+        </span>
+        <span class="person-badges">${badges}</span>
+    </li>`;
+}
+
+function renderPeople(state, previous) {
+    const people = state.members || [];
+    const key = JSON.stringify(people);
+    if (key !== peopleKey) {
+        peopleKey = key;
+        peopleList.innerHTML = people.map(personRow).join("");
+        const here = people.filter(p => !p.away).length;
+        byId("peopleCount").textContent = here === people.length ? `${people.length}명` : `${people.length}명 · 접속 ${here}`;
+        byId("peopleTabCount").textContent = people.length || "";
+    }
+    // 들어옴 / 나감 알림 (나 자신과 첫 화면은 빼고). 초대 링크로 온 사람은 닉네임을 정한 뒤에 알린다
+    if (previous?.members) {
+        const before = new Map(previous.members.map(p => [p.id, p]));
+        const now = new Set(people.map(p => p.id));
+        for (const p of people) {
+            if (!p.me && p.named && !before.get(p.id)?.named) toast(`${p.name}님이 들어왔어요`);
+        }
+        for (const p of previous.members) if (!now.has(p.id) && !p.me && p.named) toast(`${p.name}님이 나갔어요`);
+    }
+    maybeAskName(state);
+}
+
+// 초대 링크로 바로 들어와 닉네임이 없으면: 기억해 둔 이름을 쓰거나 한 번 묻는다
+function maybeAskName(state) {
+    if (nameAsked || !state.me || state.me.named) return;
+    if (welcome && !welcome.hidden) return;          // 소리 켜기 카드를 먼저 닫은 뒤
+    nameAsked = true;
+    const saved = savedNick();
+    if (saved && [...saved].length <= 16) {
+        submitName(saved).catch(() => openNameModal(true));
+        return;
+    }
+    openNameModal(true);
+}
+
+function openNameModal(required) {
+    nameRequired = required;
+    byId("nameTitle").textContent = required ? "닉네임 정하기" : "이름 바꾸기";
+    byId("nameCancel").hidden = required;
+    nameInput.value = lastState?.me?.named ? lastState.me.name.replace(/ \(\d+\)$/, "") : savedNick();
+    nameError.textContent = "";
+    nameInput.removeAttribute("aria-invalid");
+    openModal(nameModal);
+    nameInput.focus();
+    nameInput.select();
+}
+
+async function submitName(raw) {
+    const name = raw.replace(/\s+/g, " ").trim();
+    if (!name) throw new Error("닉네임을 입력해 주세요 (공백만은 안 돼요)");
+    if ([...name].length > 16) throw new Error("닉네임은 16자까지 쓸 수 있어요");
+    const result = await postRoom("name", {name});
+    try { localStorage.setItem(NICK_KEY, name); } catch (e) {}
+    await refreshState();
+    return result.name;
+}
+
+byId("nameForm").addEventListener("submit", async e => {
+    e.preventDefault();
+    const save = byId("nameSave");
+    save.disabled = true;
+    try {
+        const name = await submitName(nameInput.value);
+        closeModal(nameModal);
+        toast(name === nameInput.value.replace(/\s+/g, " ").trim() ? `'${name}'(으)로 정했어요`
+              : `같은 이름이 있어서 '${name}'(으)로 정했어요`, "success");
+    } catch (error) {
+        nameError.textContent = error.message;
+        nameInput.setAttribute("aria-invalid", "true");
+        nameInput.focus();
+    } finally {
+        save.disabled = false;
+    }
+});
+nameInput.addEventListener("input", () => { nameError.textContent = ""; nameInput.removeAttribute("aria-invalid"); });
+byId("nameCancel").onclick = () => closeModal(nameModal);
+nameModal.addEventListener("click", e => { if (e.target === nameModal && !nameRequired) closeModal(nameModal); });
+byId("renameBtn").onclick = () => openNameModal(false);
 
 function renderHostTools(state, previous) {
     if (!IS_HOST) return;
@@ -1637,6 +1745,7 @@ document.addEventListener("keydown", e => {
     if (e.key === "Escape") {
         if (menuState) closeMenu(true);
         else if (!endConfirm.hidden) closeModal(endConfirm);
+        else if (!nameModal.hidden && !nameRequired) closeModal(nameModal);
         return;
     }
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;

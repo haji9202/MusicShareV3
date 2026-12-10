@@ -36,6 +36,13 @@
         </div>
         {% endif %}
 
+        <div class="nick">
+            <label class="nick-label" for="nickname">내 닉네임<small>방 사람들에게 보여요</small></label>
+            <input id="nickname" class="field nick-input" type="text" maxlength="16" autocomplete="nickname"
+                   placeholder="예: 하지" enterkeyhint="done" aria-describedby="nickState" spellcheck="false">
+            <p id="nickState" class="nick-state" aria-live="polite"></p>
+        </div>
+
         <div class="action">
             <div class="action-head">
                 <span class="action-icon"><svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg></span>
@@ -52,6 +59,7 @@
         <div class="divider" role="separator"><span>또는</span></div>
 
         <form action="/join" method="post" class="action" id="joinForm">
+            <input type="hidden" name="name" id="joinName">
             <div class="action-head">
                 <span class="action-icon"><svg class="icon" aria-hidden="true"><use href="#i-invite"/></svg></span>
                 <div>
@@ -103,7 +111,29 @@
             input.removeAttribute("aria-invalid");
             check();
         });
-        input.form.addEventListener("submit", () => {
+        // 닉네임: 이 브라우저에 기억해 두고 다음에 미리 채운다 (1~16자, 공백만은 안 됨)
+        const NICK_KEY = "hajiNickname";
+        const nick = document.getElementById("nickname");
+        const nickState = document.getElementById("nickState");
+        try { nick.value = localStorage.getItem(NICK_KEY) || ""; } catch (e) {}
+        const nickValue = () => nick.value.replace(/\s+/g, " ").trim();
+        const needNick = () => {
+            const v = nickValue();
+            const msg = !v ? "닉네임을 먼저 적어 주세요" : [...v].length > 16 ? "닉네임은 16자까지예요" : "";
+            nickState.textContent = msg;
+            if (msg) {
+                nick.setAttribute("aria-invalid", "true");
+                nick.focus();
+                return true;
+            }
+            try { localStorage.setItem(NICK_KEY, v); } catch (e) {}
+            return false;
+        };
+        nick.addEventListener("input", () => { nick.removeAttribute("aria-invalid"); nickState.textContent = ""; });
+
+        input.form.addEventListener("submit", e => {
+            if (needNick()) { e.preventDefault(); return; }
+            document.getElementById("joinName").value = nickValue();
             input.value = pick(input.value);
             document.getElementById("joinBtn").classList.add("is-busy");
         });
@@ -113,6 +143,8 @@
         const host = document.getElementById("hostBtn");
         host.addEventListener("click", e => {
             if (host.classList.contains("is-busy")) { e.preventDefault(); return; }
+            if (needNick()) { e.preventDefault(); return; }
+            host.href = "/host?name=" + encodeURIComponent(nickValue());
             host.classList.add("is-busy");
             host.querySelector("span").textContent = "방 만드는 중…";
         });

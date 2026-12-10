@@ -395,7 +395,44 @@ body[data-duet] .tab-dot { display: inline-block; }
 
 /* 탭: 고른 것만 보인다 */
 body[data-side="duet"] .queue,
-body:not([data-side="duet"]) .duet-side { display: none !important; }
+body[data-side="people"] .queue,
+body:not([data-side="duet"]) .duet-side,
+body:not([data-side="people"]) .people-side { display: none !important; }
+
+/* 참가자 탭 */
+.people-side { display: flex; flex-direction: column; gap: 12px; }
+.people-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.people-count { color: var(--text-3); font-size: 15px; font-weight: 600; }
+.people-list { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 0; padding: 0; list-style: none; }
+.person {
+    display: flex; align-items: center; gap: 12px;
+    min-height: 56px; padding: 8px 12px;
+    border-radius: var(--r-md);
+    background: var(--surface-2, rgb(255 255 255 / 0.04));
+    border: 1px solid var(--line);
+}
+.person.is-me { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.person-avatar {
+    position: relative; flex: none;
+    display: grid; place-items: center;
+    width: 36px; height: 36px; border-radius: 50%;
+    background: color-mix(in srgb, var(--tint, var(--accent)) 22%, transparent);
+    color: var(--text); font-size: 15px; font-weight: 700;
+}
+.person-avatar::after {
+    content: ""; position: absolute; right: -1px; bottom: -1px;
+    width: 11px; height: 11px; border-radius: 50%;
+    background: var(--accent); border: 2px solid var(--surface-solid);
+}
+.person.is-away .person-avatar::after { background: var(--text-3); }
+.person.is-away .person-name { color: var(--text-2); }
+.person-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.person-name { overflow: hidden; color: var(--text); font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.person-status { color: var(--text-3); font-size: 12.5px; }
+.person-badges { display: flex; gap: 6px; flex: none; }
+.name-input { width: 100%; margin-top: 16px; }
+.name-error { min-height: 18px; margin-top: 6px; color: var(--danger); font-size: 13px; }
+.name-error:empty { min-height: 0; margin: 0; }
 
 .room-bar { display: flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; }
 .room-meta { display: flex; align-items: center; gap: 4px; min-width: 0; }
@@ -1137,6 +1174,7 @@ body.has-mini:not(.is-canvas) .side-body { padding-bottom: calc(104px + env(safe
 body:not(.is-canvas) .queue { gap: 10px; }
 body:not(.is-canvas) .queue-scroll { margin: 0 -8px; }
 body:not(.is-canvas) .duet-side { max-width: 640px; margin: 0 auto; }
+body:not(.is-canvas) .people-side { max-width: 640px; width: 100%; margin: 0 auto; }
 @media (min-width: 700px) {
     body:not(.is-canvas) .side-body > .queue { max-width: 720px; margin-inline: auto; }
 }
@@ -1212,6 +1250,7 @@ body.is-canvas .side-tab { min-height: 0; }
 body.is-canvas .side-body { position: relative; flex: 1; min-height: 0; }
 body.is-canvas .queue,
 body.is-canvas .duet-side { height: 100%; }
+body.is-canvas .people-side { height: 100%; overflow-y: auto; padding: 20px 28px; scrollbar-width: thin; }
 body.is-canvas .queue-top { padding: 20px 28px 10px; }
 body.is-canvas .queue-scroll {
     flex: 1;
