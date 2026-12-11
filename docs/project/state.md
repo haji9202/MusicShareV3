@@ -4,4 +4,4 @@
 
 | 작업 | 담당 | 검토자 | 허용 단계 | 금지 단계 | 근거 결정 | 갱신 시각(KST) |
 |---|---|---|---|---|---|---|
-| 프로젝트 문서 틀 생성 | [워커] musicsharev3-2 | 없음 (문서 작업) | docs/project 4개 파일(overview·decisions·state·worklog) 작성, 세션 브랜치 로컬 커밋 | push·PR·병합, 다른 파일 수정, RULES.md·guideline.md 수정 | D-001, 사용자 지시(2026-12-11 23:2x "하위세션 절대규칙에 맞춰서 규격 세팅") | 2026-12-11 23:29 |
+| 프로젝트 문서 틀 생성 | [워커] musicsharev3-2 | 없음 (문서 작업) | docs/project 4개 파일(overview·decisions·state·worklog) 작성, 세션 브랜치 로컬 커밋, 이번 문서 변경의 push·PR·master 병합(merge commit) | 다른 파일 수정, force push, 다른 브랜치 조작, RULES.md·guideline.md 수정 | D-001~D-003, 사용자 지시(2026-12-11 23:2x "하위세션 절대규칙에 맞춰서 규격 세팅") | 2026-12-11 23:32 |
