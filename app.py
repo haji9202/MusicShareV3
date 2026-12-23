@@ -15,6 +15,7 @@ from flask import (
     session, redirect, url_for
 )
 
+from flask.sessions import SecureCookieSessionInterface
 from audio_download import (COVER_TYPES, VIDEO_ID, TrackFailed, TrackRejected, download_track,
                             environment_report, list_playlist)
 from automix import automix_make_next_track
@@ -26,6 +27,16 @@ if os.environ.get("MUSICSHARE_TRUST_PROXY") == "1":
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1)
 # 운영 시에는 환경변수로 고정 키를 지정하세요. (미지정 시 재시작마다 세션이 초기화됨)
 app.secret_key = os.environ.get("MUSICSHARE_SECRET_KEY") or os.urandom(32).hex()
+
+
+class PortSessionInterface(SecureCookieSessionInterface):
+    """세션 쿠키 이름에 포트를 붙인다. 쿠키는 포트를 구분하지 않아서, 같은 PC 에 서버를 두 개 띄우면
+    서로의 쿠키를 덮어써 상태 요청마다 새 참가자가 생기고 호스트 권한이 사라진다."""
+    def get_cookie_name(self, app):
+        return f"{super().get_cookie_name(app)}_{request.environ.get('SERVER_PORT', '')}"
+
+
+app.session_interface = PortSessionInterface()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -1287,6 +1298,7 @@ def room_page(code):
         # (같은 방이면 새로고침일 수 있으니 페이지가 뜬 뒤 탭 ID 로 판단)
         if (_page_active(page, now) and page["room"] != code) or (hosted and hosted != code):
             return landing_error(MSG_OTHER_PAGE)
+    member_id()        # 초대 링크로 바로 온 브라우저도 첫 상태 요청 전에 쿠키를 받게
     role = "host" if is_host(code) else "guest"
     return render_template("room.html", code=code, role=role)
 
@@ -1500,11 +1512,16 @@ def api_state(code):
             PAGES[ip] = {"client": client, "room": code, "seen": now}
         if host:
             live["host_seen"] = now
+        # 쿠키가 돌아온 브라우저만 참가자로 등록한다. 쿠키를 저장하지 않는 브라우저는 요청마다 새 사람으로
+        # 보여서, 여기서 등록하면 참가자가 끝없이 늘어난다 (듣기는 되고 목록에만 나오지 않음).
+        returning = "mid" in session
         mid = member_id()
-        me = touch_member(live, mid, host, now)
+        me = {"id": "", "name": "", "named": True, "host": False}
+        if returning:
+            m = touch_member(live, mid, host, now)
+            me = {"id": m["pid"], "name": m["name"], "named": m["named"], "host": m["host"]}
         prune_members(live, now)
         members = members_view(live, mid, now)
-        me = {"id": me["pid"], "name": me["name"], "named": me["named"], "host": me["host"]}
         room = copy.deepcopy(live)
     view = client_view(room)
     view["members"] = members
