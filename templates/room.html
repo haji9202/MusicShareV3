@@ -75,6 +75,7 @@
             <p id="nowEyebrow" class="now-eyebrow">
                 <span class="eq eq-inline" aria-hidden="true"><i></i><i></i><i></i></span>
                 <span id="nowEyebrowText">대기 중</span>
+                <span id="nowMethod" class="method-slot"></span>
             </p>
             <h1 id="trackTitle" class="now-title">아직 재생 중인 곡이 없어요</h1>
             <p id="trackArtist" class="now-artist">{% if host %}YouTube 링크를 추가해 첫 곡을 틀어 보세요{% else %}호스트가 곡을 고르는 중이에요{% endif %}</p>
@@ -251,7 +252,7 @@
         <span id="miniArt" class="mini-art"><svg class="icon" aria-hidden="true"><use href="#i-note"/></svg></span>
         <span class="mini-info">
             <span id="miniTitle" class="mini-title">대기 중</span>
-            <span id="miniArtist" class="mini-artist"></span>
+            <span class="mini-sub"><span id="miniMethod" class="method-slot"></span><span id="miniArtist" class="mini-artist"></span></span>
         </span>
     </button>
     {% if host %}

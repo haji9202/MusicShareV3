@@ -13,6 +13,8 @@ const nowSection       = byId("nowSection");
 const playerBg         = nowSection.querySelector(".player-bg");
 const albumArtEl       = byId("albumArt");
 const nowEyebrowText   = byId("nowEyebrowText");
+const nowMethodEl      = byId("nowMethod");
+const miniMethodEl     = byId("miniMethod");
 const trackTitleEl     = byId("trackTitle");
 const trackArtistEl    = byId("trackArtist");
 const progressEl       = byId("progress");
@@ -404,6 +406,8 @@ function renderNow(state) {
     trackTitleEl.title = path ? trackName(path, meta) : "";
     trackArtistEl.textContent = path ? (meta.artist || "") : EMPTY_ARTIST;
 
+    nowMethodEl.innerHTML = miniMethodEl.innerHTML = methodBadge(meta);
+
     const thumb = meta?.thumbnail || "";
     if (thumb !== shownArt) {
         shownArt = thumb;
@@ -461,7 +465,6 @@ function updateStatusText() {
     } else {
         eyebrow = "지금 재생 중"; sync = ["playing", "함께 듣는 중"];
     }
-    if (Studio.isStudioPath(state?.current_file)) eyebrow = "듀엣 · " + eyebrow;
     const key = `${eyebrow}|${sync[0]}|${serverPlaying}`;
     if (key === shownStatus) return;
     shownStatus = key;
@@ -532,12 +535,18 @@ function downloadCount(state) {
     return Math.max(0, state.loading_count - (state.mixing ? 1 : 0) - (duetRunning(state) ? 1 : 0));
 }
 
+// 듀엣 곡을 만든 방식 스티커 (이름은 '만드는 방식' 화면과 같게). 일반 곡은 빈 문자열
+const METHOD_NAMES = {mix: "DUET MIX", one_backing: "반주 하나로", swap: "VOCAL SWAP", studio: "스튜디오 듀엣"};
+function methodBadge(meta) {
+    const name = METHOD_NAMES[meta?.method];
+    return name ? `<span class="track-badge method-${meta.method}" title="만든 방식: ${name}">${name}</span>` : "";
+}
+
 function trackRowHtml(path, idx, state, mixed) {
     const meta = state.track_meta[path] || {};
     const title = trackName(path, meta);
     const current = path === state.current_file;
-    const badge = Studio.isStudioPath(path) ? `<span class="track-badge">DUET</span>`
-        : mixed.has(path) ? `<span class="track-badge mix" title="앞 곡과 자연스럽게 이어지는 오토믹스 버전">MIX</span>` : "";
+    const badge = methodBadge(meta) || (mixed.has(path) ? `<span class="track-badge mix" title="앞 곡과 자연스럽게 이어지는 오토믹스 버전">MIX</span>` : "");
     const thumb = meta.thumbnail ? `<img src="${escHtml(meta.thumbnail)}" alt="" loading="lazy" decoding="async">` : icon("note");
     return `<li class="track${current ? " is-current" : ""}" data-key="${escHtml(path)}" data-path="${escHtml(path)}"
             ${IS_HOST ? `tabindex="0" aria-label="${escHtml(title)}${current ? ", 지금 곡" : ""}"` : ""} ${current ? `aria-current="true"` : ""}>

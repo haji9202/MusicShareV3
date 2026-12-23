@@ -413,6 +413,7 @@ def client_view(room):
         "playlist": [b(p) for p in room["playlist"]],
         "track_meta": {
             b(p): {"title": m["title"], "artist": m["artist"], "duration": m["duration"],
+                   "method": m.get("method"),      # 듀엣 곡만: 만든 방식 (일반 곡은 None)
                    "thumbnail": url_for("artwork", code=room["code"], name=b(p)) if m["cover"] else ""}
             for p, m in room["track_meta"].items()
         },
@@ -870,10 +871,11 @@ def end_cancelled(code, label, error):
     mutate_room(code, fn)
 
 
-def duet_metadata(main, sub, kind, duration):
+def duet_metadata(main, sub, method, duration):
+    """method: 만든 방식 mix·one_backing·swap·studio (화면의 스티커, 이름은 static/room.js METHOD_NAMES)"""
     artists = dict.fromkeys(a for a in (main["artist"], sub["artist"]) if a)
-    return {"title": f"{main['title']} × {sub['title']}", "artist": " · ".join([kind, *artists]),
-            "duration": duration, "cover": main["cover"]}
+    return {"title": f"{main['title']} × {sub['title']}", "artist": " · ".join(artists),
+            "duration": duration, "cover": main["cover"], "method": method}
 
 
 def duet_worker(code, main_url, sub_url):
@@ -917,7 +919,7 @@ def duet_worker(code, main_url, sub_url):
             room["loading_count"] = max(0, room["loading_count"] - 1)
             room["stems"] = {**room.get("stems", {}), **stems}
             room["duet_status"] = f"완료: {key_msg} ({plan['main_key']} / {plan['sub_key']})"
-            meta = duet_metadata(main, sub, "듀엣 믹스", plan["duration"])
+            meta = duet_metadata(main, sub, "mix", plan["duration"])
             return append_track(room, manifest_path, meta)
         mutate_room(code, fn)
         tmp_files.clear()      # 원곡 두 개가 곧 재생용 파일이라 지우지 않는다
@@ -983,7 +985,7 @@ def studio_worker(code, main_url, sub_url, same_song, key_match, harmony):
             room["loading_count"] = max(0, room["loading_count"] - 1)
             room["stems"] = {**room.get("stems", {}), **stems}
             room["duet_status"] = f"스튜디오 완료: {kind}, {key_msg}, 소절 {man['n_phrases']}개"
-            meta = duet_metadata(main, sub, "듀엣 스튜디오", man["duration"])
+            meta = duet_metadata(main, sub, "studio", man["duration"])
             return append_track(room, manifest_path, meta)
         mutate_room(code, fn)
         if main["cover"]:
@@ -1107,7 +1109,7 @@ def vocal_duet_worker(code, kind, main_url, sub_url):
             room["loading_count"] = max(0, room["loading_count"] - 1)
             room["stems"] = {**room.get("stems", {}), **stems}
             room["duet_status"] = message
-            return append_track(room, manifest_path, duet_metadata(main, sub, label, plan["duration"]))
+            return append_track(room, manifest_path, duet_metadata(main, sub, kind, plan["duration"]))
         if mutate_room(code, fn) is not None:
             made.clear()
     except DuetCancelled as e:

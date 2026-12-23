@@ -704,6 +704,13 @@ body:not([data-side="people"]) .people-side { display: none !important; }
     font-weight: 700;
 }
 .track-badge.mix { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+/* 듀엣 곡을 만든 방식 (글자로 구분, 색은 보조) */
+.track-badge.method-mix { background: color-mix(in srgb, var(--info) 18%, transparent); color: var(--info); }
+.track-badge.method-one_backing { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+.track-badge.method-swap { background: rgb(255 158 203 / 0.18); color: #ff9ecb; }
+.track-badge.method-studio { background: rgb(196 167 255 / 0.18); color: #c4a7ff; }
+.method-slot { display: inline-flex; flex: none; letter-spacing: normal; }
+.method-slot:empty { display: none; }
 .track-time { flex: none; color: var(--text-3); font-size: 13px; font-variant-numeric: tabular-nums; }
 .track-more[aria-expanded="true"] { background: var(--surface-3); color: var(--text); }
 .track:has(.track-more[aria-expanded="true"]) { background: var(--surface-2); }
@@ -1110,6 +1117,7 @@ body[data-duet="swap"] .duet-export { display: inline-flex; }
 .mini-title, .mini-artist { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mini-title { font-size: 14px; font-weight: 600; }
 .mini-artist { font-size: 12.5px; color: var(--text-2); }
+.mini-sub { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .mini .icon-btn { color: var(--text); }
 .mini-play .icon { width: 26px; height: 26px; }
 #miniMute .i-mute { display: none; }

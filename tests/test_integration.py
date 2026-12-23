@@ -156,7 +156,7 @@ class RoomIntegrationTest(unittest.TestCase):
         self.assertTrue(name.endswith(".duet"))
         meta = state["track_meta"][name]
         self.assertEqual(meta["title"], "Main × Cover")
-        self.assertIn("듀엣 믹스", meta["artist"])
+        self.assertEqual((meta["method"], meta["artist"]), ("mix", "테스트"))
         self.assertIn("+3반음", state["duet_status"])
 
         r = self.guest.get(f"/api/duet_manifest/{self.code}?file={name}")
