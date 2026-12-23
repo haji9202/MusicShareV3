@@ -307,12 +307,13 @@ def suggest_vocal_shift(base22, other22, knots, base_tempo, ratio):
 # 설정값 만들기
 ############################################################
 
-def plan_vocal_swap(main_path, sub_path, main_stems, sub_stems, *, progress=None):
+def plan_vocal_swap(main_path, sub_path, main_stems, sub_stems, *, progress=None, plan=None):
     """VOCAL SWAP: 서브 반주(시간 기준) + 메인 보컬(서브 반주의 박자·키로).
-    반환 manifest 의 time_map 은 [반주 시각, 메인 보컬 시각] 꺾은선."""
+    반환 manifest 의 time_map 은 [반주 시각, 메인 보컬 시각] 꺾은선.
+    plan: 이미 구해 둔 plan_lr_duet(sub_path, main_path) 결과 (있으면 다시 분석하지 않음)"""
     require_vocals(main_stems, "메인")
     _log(progress, "키·박자 분석 중")
-    plan = duet.plan_lr_duet(sub_path, main_path)       # 기준 = 서브, 다른 쪽 = 메인
+    plan = plan or duet.plan_lr_duet(sub_path, main_path)       # 기준 = 서브, 다른 쪽 = 메인
     k = plan["sub_minus_main_semitones"]                  # (메인 키 - 서브 키)
     align = plan["align"]
     duration = plan["duration"]
@@ -352,12 +353,13 @@ def plan_vocal_swap(main_path, sub_path, main_stems, sub_stems, *, progress=None
     }
 
 
-def plan_one_backing(main_path, sub_path, main_stems, sub_stems, *, progress=None):
+def plan_one_backing(main_path, sub_path, main_stems, sub_stems, *, progress=None, plan=None):
     """ONE BACKING: 메인 원곡(반주+보컬, 가공 없음) + 서브 보컬(메인 타임라인·키로).
-    시간 정렬은 DUET MIX(plan_lr_duet) 그대로, 같은 노래면 보컬 화성으로 한 번 더 다듬는다."""
+    시간 정렬은 DUET MIX(plan_lr_duet) 그대로, 같은 노래면 보컬 화성으로 한 번 더 다듬는다.
+    plan: 이미 구해 둔 plan_lr_duet(main_path, sub_path) 결과 (있으면 다시 분석하지 않음)"""
     require_vocals(sub_stems, "서브")
     _log(progress, "키·시간 분석 중")
-    plan = duet.plan_lr_duet(main_path, sub_path)
+    plan = plan or duet.plan_lr_duet(main_path, sub_path)
     k = plan["sub_minus_main_semitones"]
     align = plan["align"]
     knots = plan["time_map"]

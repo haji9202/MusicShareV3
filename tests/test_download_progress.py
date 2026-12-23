@@ -7,8 +7,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import numpy as np
-
 import app as music
 import audio_download
 import duet
@@ -177,37 +175,22 @@ class RoomProgressTest(unittest.TestCase):
 
 
 class DuetWarningsTest(unittest.TestCase):
-    """주의 이유와 기준값 (분석 함수는 가짜로 바꿔 판정만 본다)"""
-
-    def warnings(self, same=True, tempo=(120.0, 120.0, 1.0, 0), durations=(200, 200)):
-        with patch("duet.librosa.load", return_value=(np.zeros(100), 22050)), \
-                patch("duet.librosa.feature.chroma_cqt", return_value=np.ones((12, 4))), \
-                patch("duet.choose_key_and_align", return_value=(0, None, None, (1, 0, 0.9, 1))), \
-                patch("duet.looks_like_same_song", return_value=(same, 0.9 if same else 0.1)), \
-                patch("duet_studio._tempo_ratio", return_value=tempo):
-            return duet.duet_warnings("a.mp3", "b.mp3", *durations)
+    """주의 이유와 기준값"""
 
     def test_matching_songs_have_no_reasons(self):
-        reasons, measured = self.warnings(durations=(200, 229))
-        self.assertEqual(reasons, [])
-        self.assertEqual(measured["duration_gap"], 29)
+        self.assertEqual(duet.duet_warnings({"auto_different_song": False, "tempo_ratio": 1.0}, 200, 229), [])
+        self.assertEqual(duet.duet_warnings({}, 200, 0), [])           # 길이를 모르면 묻지 않음
 
     def test_all_three_reasons_in_the_requested_order(self):
-        reasons, _ = self.warnings(same=False, tempo=(128.0, 100.0, 1.28, 0), durations=(200, 245))
-        self.assertEqual(reasons, ["서로 노래 가사가 달라요",
-                                   "박자가 안 맞아요 (메인 128 BPM · 서브 100 BPM)",
-                                   "노래 시간이 너무 차이 나요 (45초 차이)"])
+        self.assertEqual(duet.duet_warnings({"auto_different_song": True, "tempo_ratio": 1.28}, 200, 245),
+                         ["서로 노래 가사가 달라요", "박자가 안 맞아요 (빠르기 28% 차이)",
+                          "노래 시간이 너무 차이 나요 (45초 차이)"])
 
-    def test_tempo_threshold_after_half_double_folding(self):
-        self.assertEqual(self.warnings(tempo=(140.0, 70.5, 0.993, 1))[0], [])     # 두 배 박자는 같은 박
-        self.assertEqual(self.warnings(tempo=(108.0, 100.0, 1.08, 0))[0], [])     # 8% 까지는 괜찮음
-        self.assertEqual(len(self.warnings(tempo=(109.0, 100.0, 1.09, 0))[0]), 1)
-
-    def test_analysis_failure_still_checks_length(self):
-        with patch("duet.librosa.load", side_effect=RuntimeError("decode")):
-            reasons, measured = duet.duet_warnings("a.mp3", "b.mp3", 200, 240)
-        self.assertEqual(reasons, ["노래 시간이 너무 차이 나요 (40초 차이)"])
-        self.assertIn("analysis_error", measured)
+    def test_thresholds(self):
+        for align, count in (({"tempo_ratio": 1.08}, 0), ({"tempo_ratio": 1.09}, 1), ({"tempo_ratio": 0.91}, 1),
+                             ({"path_slope": 1.2}, 1)):
+            self.assertEqual(len(duet.duet_warnings(align, 200, 200)), count, align)
+        self.assertEqual(len(duet.duet_warnings({}, 230, 200)), 1)     # 30초부터
 
 
 class DuetConfirmTest(unittest.TestCase):
@@ -232,31 +215,26 @@ class DuetConfirmTest(unittest.TestCase):
         self.enterContext(patch.object(music, "download_track", self.source))
         self.enterContext(patch("duet.plan_lr_duet", self.plan))
         self.enterContext(patch.object(music, "run_async", self.start_thread))
-        self.checks = []
-        self.enterContext(patch("duet.duet_warnings", self.fake_warnings))
-        self.reasons = self.REASONS
+        self.align = {"align_mode": "beat(auto)", "auto_different_song": True, "tempo_ratio": 1.0}
 
     def start_thread(self, fn, *args):
         t = threading.Thread(target=fn, args=args, daemon=True)
         t.start()
         self.threads.append(t)
 
-    def fake_warnings(self, main_path, sub_path, main_duration, sub_duration):
-        self.checks.append((main_duration, sub_duration))
-        return list(self.reasons), {}
-
     def source(self, url, directory, name, **kw):
         self.downloads.append(url)
         os.makedirs(directory, exist_ok=True)
         path = Path(directory) / (name + ".mp3")
         path.write_bytes(b"ID3")
-        return str(path), {"title": url[-11:], "artist": "a", "duration": 200, "cover": None}
+        return str(path), {"title": url[-11:], "artist": "a", "cover": None,
+                           "duration": 200 if url == self.MAIN else 245}
 
-    def plan(self, main, sub, *, progress):
+    def plan(self, main, sub, *, progress=None):
         self.plans.append((main, sub))
         return {"version": 1, "kind": "lr", "duration": 200.0, "main_key": "C major", "sub_key": "C major",
                 "lower": "main", "pitch_shift": 0, "time_map": [[0.0, 0.0], [200.0, 200.0]],
-                "gain": {"main": 1.0, "sub": 1.0}, "align": {"align_mode": "linear"}}
+                "gain": {"main": 1.0, "sub": 1.0}, "align": self.align}
 
     def state(self, who=None):
         return (who or self.guest).get(f"/api/state/{self.code}").get_json()
@@ -280,9 +258,10 @@ class DuetConfirmTest(unittest.TestCase):
             self.assertFalse(t.is_alive())
 
     def test_no_reasons_means_no_question(self):
-        self.reasons = []
-        self.start()
-        self.finish()
+        self.align = {"align_mode": "linear", "auto_different_song": False, "tempo_ratio": 1.0}
+        with patch("duet.DURATION_GAP_SEC", 60):
+            self.start()
+            self.finish()
         state = self.state()
         self.assertIsNone(state["duet_confirm"])
         self.assertEqual(len(state["playlist"]), 1)
@@ -293,9 +272,7 @@ class DuetConfirmTest(unittest.TestCase):
         confirm = state["duet_confirm"]
         self.assertEqual(confirm["reasons"], self.REASONS)
         self.assertEqual(confirm["label"], "DUET MIX")
-        self.assertEqual(self.plans, [])                   # 분석(무거운 작업) 전에 묻는다
         self.assertEqual(len(self.downloads), 2)
-        self.assertEqual(self.checks, [(200, 200)])        # 곡 정보의 길이를 쓴다
         # 게스트는 답할 수 없다
         self.assertEqual(self.guest.post(f"/api/duet_confirm/{self.code}",
                                          json={"id": confirm["id"], "proceed": True}).status_code, 403)
@@ -305,8 +282,7 @@ class DuetConfirmTest(unittest.TestCase):
         state = self.state()
         self.assertEqual(len(state["playlist"]), 1)
         self.assertEqual(len(self.downloads), 2)           # 다시 받지 않음
-        self.assertEqual(len(self.checks), 1)              # 다시 비교하지 않음
-        self.assertEqual(len(self.plans), 1)
+        self.assertEqual(len(self.plans), 1)               # 다시 분석하지 않음
         self.assertIsNone(state["duet_confirm"])
         self.assertTrue(state["duet_status"].startswith("완료"))
         # 이미 끝난 확인에 다시 답하면 거절
@@ -320,7 +296,6 @@ class DuetConfirmTest(unittest.TestCase):
         self.finish()
         state = self.state()
         self.assertEqual(state["playlist"], [])
-        self.assertEqual(self.plans, [])
         self.assertFalse(state["is_loading"])
         self.assertTrue(state["duet_status"].startswith("취소"))
         self.assertEqual(os.listdir(Path(music.DATA_DIR) / self.code), [])   # 받은 원곡도 정리
@@ -362,6 +337,36 @@ class DuetConfirmTest(unittest.TestCase):
         state = self.state()
         self.assertTrue(state["duet_status"].startswith("ONE BACKING 취소"))
         self.assertEqual(state["playlist"], [])
+
+    def test_vocal_mode_reuses_the_comparison_after_continue(self):
+        import vocal_tools as vt
+        got = {}
+
+        def separated(path, key, **kw):
+            out = Path(music.DATA_DIR) / f"{key}.mp3"
+            out.write_bytes(b"ID3")
+            return {"vocals": str(out), "accomp": str(out), "cached": False}
+
+        def swap(main_path, sub_path, ms, ss, *, progress=None, plan=None):
+            got["plan"] = plan
+            return {"version": 2, "kind": "swap", "duration": 200.0, "same_song": True, "backing_key": "C major",
+                    "vocal_key": "C major", "vocal_shift": 0}
+        with patch.object(vt, "separate_song", separated), patch.object(vt, "plan_vocal_swap", swap):
+            self.host.post(f"/api/vocalswap/{self.code}", json={"main_url": self.MAIN, "sub_url": self.SUB})
+            confirm = self.wait_for(lambda s: s["duet_confirm"])["duet_confirm"]
+            self.host.post(f"/api/duet_confirm/{self.code}", json={"id": confirm["id"], "proceed": True})
+            self.finish()
+        self.assertEqual(len(self.state()["playlist"]), 1)
+        self.assertEqual(got["plan"]["align"], self.align)
+        self.assertEqual(len(self.plans), 1)
+        self.assertIn("srcsub", self.plans[0][0])          # VOCAL SWAP 은 서브 반주가 기준
+
+    def test_room_closed_while_waiting_ends_the_job(self):
+        self.start()
+        self.wait_for(lambda s: s["duet_confirm"])
+        music.delete_room(self.code)
+        self.finish()
+        self.assertEqual(music.DUET_CONFIRMS, {})
 
 
 if __name__ == "__main__":

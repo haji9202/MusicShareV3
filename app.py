@@ -819,14 +819,13 @@ def cancel_duet_confirm(code, reason="superseded"):
         entry["event"].set()
 
 
-def confirm_duet(code, label, main_path, sub_path, main, sub, status):
-    """두 곡을 받은 뒤, 무거운 분석(보컬 분리 등) 전에 주의할 점을 확인한다.
+def confirm_duet(code, label, align, main, sub):
+    """두 곡을 받아 가볍게 분석한(plan_lr_duet) 뒤, 무거운 보컬 분리 전에 주의할 점을 확인한다.
     이유가 있으면 호스트에게 '그래도 하시겠습니까?' 를 묻고, 같은 작업이 그대로 기다린다
-    (계속이면 받은 곡으로 바로 이어 간다). 취소·무응답·방 종료·새 만들기면 DuetCancelled."""
-    status("두 곡 비교하는 중")
+    (계속이면 받은 곡과 분석 결과로 바로 이어 간다). 취소·무응답·방 종료·새 만들기면 DuetCancelled."""
     from duet import duet_warnings
-    reasons, measured = duet_warnings(main_path, sub_path, main.get("duration"), sub.get("duration"))
-    print("DUET CHECK:", label, measured, reasons)
+    reasons = duet_warnings(align, main["duration"], sub["duration"])
+    print("DUET CHECK:", label, {**align, "main_sec": main["duration"], "sub_sec": sub["duration"]}, reasons)
     if not reasons:
         return
     entry = {"id": uuid.uuid4().hex[:10], "event": Event(), "proceed": False, "reason": "timeout"}
@@ -893,11 +892,11 @@ def duet_worker(code, main_url, sub_url):
         set_duet_status(code, "서브 곡 다운로드 중")
         sub_path, sub = download_track(sub_url, room_dir, f"{prefix}_sub", artwork=False, attempts=3)
         tmp_files.append(sub_path)
-        confirm_duet(code, "DUET MIX", main_path, sub_path, main, sub, lambda m: set_duet_status(code, m))
 
         set_duet_status(code, "키·시간 분석 중")
         from duet import plan_lr_duet
         plan = plan_lr_duet(main_path, sub_path, progress=lambda m: set_duet_status(code, m))
+        confirm_duet(code, "DUET MIX", plan["align"], main, sub)
         plan["title"] = f"{main['title']} × {sub['title']}"
         plan["stems"] = {"main": os.path.basename(main_path), "sub": os.path.basename(sub_path)}
         manifest_path = os.path.join(room_dir, f"{prefix}.duet")
@@ -1066,7 +1065,15 @@ def vocal_duet_worker(code, kind, main_url, sub_url):
         progress("서브 곡 다운로드 중")
         sub_path, sub = download_track(sub_url, room_dir, f"{prefix}_srcsub", artwork=False, attempts=3)
         sources.append(sub_path)
-        confirm_duet(code, label, main_path, sub_path, main, sub, progress)
+        progress("두 곡 비교하는 중")
+        from duet import plan_lr_duet
+        base = {}                         # 비교에 쓴 분석을 아래 설정값 계산에 그대로 넘긴다
+        try:
+            base["plan"] = (plan_lr_duet(sub_path, main_path) if kind == "swap"
+                            else plan_lr_duet(main_path, sub_path))
+        except Exception as e:            # 비교를 못 하면 길이만 보고, 분석은 아래에서 다시 시도한다
+            print(f"{label} CHECK ERROR:", repr(e))
+        confirm_duet(code, label, base["plan"]["align"] if base else {}, main, sub)
 
         import vocal_tools as vt          # torch/demucs 필요
         progress("보컬 분리 차례 기다리는 중")
@@ -1074,10 +1081,10 @@ def vocal_duet_worker(code, kind, main_url, sub_url):
             ms = vt.separate_song(main_path, song_key(main_url), progress=progress, label="메인")
             ss = vt.separate_song(sub_path, song_key(sub_url), progress=progress, label="서브")
         if kind == "swap":
-            plan = vt.plan_vocal_swap(main_path, sub_path, ms, ss, progress=progress)
+            plan = vt.plan_vocal_swap(main_path, sub_path, ms, ss, progress=progress, **base)
             files = {"backing": ss["accomp"], "vocal": ms["vocals"]}
         else:
-            plan = vt.plan_one_backing(main_path, sub_path, ms, ss, progress=progress)
+            plan = vt.plan_one_backing(main_path, sub_path, ms, ss, progress=progress, **base)
             files = {"main_acc": ms["accomp"], "main_voc": ms["vocals"], "sub_voc": ss["vocals"]}
 
         stems, plan["stems"] = {}, {}
@@ -1772,8 +1779,8 @@ def api_duet_confirm(code):
         if not entry or entry["id"] != str(data.get("id") or ""):
             return jsonify({"error": "이미 끝난 확인이에요"}), 409
         del DUET_CONFIRMS[code]
-    entry.update(proceed=bool(data.get("proceed")), reason="answer")
-    entry["event"].set()
+        entry.update(proceed=data.get("proceed") is True, reason="answer")
+        entry["event"].set()
     return jsonify({"ok": True})
 
 

@@ -1355,6 +1355,7 @@ function syncDuetConfirm(state) {
         shownConfirm = c.id;
         byId("duetConfirmKind").textContent = c.label;
         byId("duetConfirmReasons").innerHTML = c.reasons.map(r => `<li>${escHtml(r)}</li>`).join("");
+        toastBox?.replaceChildren();       // 좁은 화면에서 알림이 답 버튼을 가리지 않게
         if (duetConfirm.hidden) openModal(duetConfirm);
     } else if (!c && shownConfirm) {
         shownConfirm = null;
@@ -1365,7 +1366,10 @@ function answerDuetConfirm(proceed) {
     const id = shownConfirm;
     closeModal(duetConfirm);
     if (!id) return;
-    postRoom("duet_confirm", {id, proceed}).then(refreshState).catch(error => toast(error.message, "error"));
+    postRoom("duet_confirm", {id, proceed}).then(refreshState).catch(error => {
+        shownConfirm = null;               // 답이 전달되지 않았으면 다음 상태에서 다시 묻는다
+        toast(error.message, "error");
+    });
 }
 byId("duetConfirmNo").onclick = () => answerDuetConfirm(false);
 byId("duetConfirmYes").onclick = () => answerDuetConfirm(true);
