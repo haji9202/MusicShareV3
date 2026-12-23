@@ -187,7 +187,7 @@ class DuetWarningsTest(unittest.TestCase):
                           "노래 시간이 너무 차이 나요 (45초 차이)"])
 
     def test_thresholds(self):
-        for align, count in (({"tempo_ratio": 1.08}, 0), ({"tempo_ratio": 1.09}, 1), ({"tempo_ratio": 0.91}, 1),
+        for align, count in (({"tempo_ratio": 1.04}, 0), ({"tempo_ratio": 1.0529}, 1), ({"tempo_ratio": 0.9498}, 1),
                              ({"path_slope": 1.2}, 1)):
             self.assertEqual(len(duet.duet_warnings(align, 200, 200)), count, align)
         self.assertEqual(len(duet.duet_warnings({}, 230, 200)), 1)     # 30초부터

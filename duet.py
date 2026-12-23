@@ -667,7 +667,7 @@ def plan_lr_duet(main_path, sub_path, *, progress=None):
 ############################################################
 
 DURATION_GAP_SEC = 30     # 두 곡 길이 차이가 이 이상이면 주의
-TEMPO_GAP = 0.08          # 빠르기를 8% 넘게 바꿔야 박이 맞으면 주의
+TEMPO_GAP = 0.04          # 빠르기를 4% 넘게 바꿔야 박이 맞으면 주의 (사용자가 안 맞는다고 준 두 곡이 5.0~5.3%)
 
 
 def duet_warnings(align, main_duration, sub_duration):
