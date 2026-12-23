@@ -523,7 +523,7 @@ let knownTracks = null;
 
 function duetRunning(state) {
     const s = state?.duet_status;
-    return !!s && !/^((스튜디오|VOCAL SWAP|ONE BACKING) )?(완료|실패)/.test(s);
+    return !!s && !/^((스튜디오|VOCAL SWAP|ONE BACKING) )?(완료|실패|취소)/.test(s);
 }
 
 // 곡을 받는 작업 수 (오토믹스·듀엣 작업도 서버의 loading_count 에 들어 있어서 뺀다)
@@ -556,14 +556,45 @@ function trackRowHtml(path, idx, state, mixed) {
     </li>`;
 }
 
+// 곡 받기 진행: 원형 링 + 퍼센트. 퍼센트를 모르는 단계(준비·MP3 변환)는 도는 링과 문구로
+function progressText(p) {
+    if (p.phase === "convert") return "MP3 로 바꾸는 중…";
+    return typeof p.percent === "number" ? `받는 중 ${p.percent}%` : "받을 준비 중…";
+}
+
+function progressRingHtml(p) {
+    const known = p.phase !== "convert" && typeof p.percent === "number";
+    return `<span class="dl-ring${known ? "" : " is-indeterminate"}" style="--p:${known ? p.percent : 25}"
+            role="progressbar" aria-label="곡 받기 진행" aria-valuemin="0" aria-valuemax="100"
+            ${known ? `aria-valuenow="${p.percent}"` : ""} aria-valuetext="${progressText(p)}">
+        <svg viewBox="0 0 36 36" aria-hidden="true"><circle class="dl-ring-track" cx="18" cy="18" r="15"/>
+            <circle class="dl-ring-bar" cx="18" cy="18" r="15" pathLength="100"/></svg>
+        <span class="dl-ring-text">${known ? p.percent : ""}</span>
+    </span>`;
+}
+
+// 다시 그리지 않고 링과 문구만 바꾼다 (500ms 마다 목록 전체를 다시 그리면 메뉴·초점이 흔들림)
+function patchProgress(row, p) {
+    const ring = row?.querySelector(".dl-ring");
+    if (!ring) return;
+    const known = p.phase !== "convert" && typeof p.percent === "number";
+    ring.classList.toggle("is-indeterminate", !known);
+    ring.style.setProperty("--p", known ? p.percent : 25);
+    ring.querySelector(".dl-ring-text").textContent = known ? p.percent : "";
+    if (known) ring.setAttribute("aria-valuenow", p.percent); else ring.removeAttribute("aria-valuenow");
+    ring.setAttribute("aria-valuetext", progressText(p));
+    const sub = row.querySelector(".dl-sub");
+    if (sub) sub.textContent = progressText(p);
+}
+
 function pendingRowHtml(t, idx) {
     return `<li class="track is-pending${t.downloading ? " is-downloading" : ""}" data-key="p:${escHtml(t.id)}" data-pending="${escHtml(t.id)}"
             ${IS_HOST ? `tabindex="0"` : ""}>
         <div class="track-lead"><span class="track-index">${idx + 1}</span></div>
-        <div class="track-thumb">${t.downloading ? `<span class="spinner" aria-hidden="true"></span>` : icon("clock")}</div>
+        <div class="track-thumb">${t.downloading ? progressRingHtml(t) : icon("clock")}</div>
         <div class="track-info">
             <span class="track-title" title="${escHtml(t.title)}">${escHtml(t.title)}</span>
-            <span class="track-sub"><span>${t.downloading ? "받는 중…" : "차례를 기다리는 중"}</span></span>
+            <span class="track-sub"><span${t.downloading ? ` class="dl-sub"` : ""}>${t.downloading ? progressText(t) : "차례를 기다리는 중"}</span></span>
         </div>
         <span class="track-time">${t.duration ? formatTime(t.duration) : ""}</span>
         ${IS_HOST ? `<button type="button" class="icon-btn icon-btn-sm track-more" aria-haspopup="menu" aria-expanded="false"
@@ -576,10 +607,18 @@ function renderQueue(state) {
     if (playlistDrag) return;
     const pending = state.pending || [];
     const duet = duetRunning(state);
-    const downloading = downloadCount(state) > 0;
-    const key = JSON.stringify([state.playlist, state.current_file, state.track_meta, pending,
-                                downloading, duet && state.duet_status, Object.keys(state.mix_map || {})]);
-    if (key === lastQueueKey) return;
+    const downloads = state.downloads || [];
+    // 목록 받기(제목·ID 가져오는 중)처럼 진행값이 없는 받기 작업은 예전처럼 도는 줄 하나로
+    const others = Math.max(0, downloadCount(state) - downloads.length);
+    const shape = pending.map(({phase, percent, ...rest}) => rest);
+    const key = JSON.stringify([state.playlist, state.current_file, state.track_meta, shape,
+                                downloads.map(d => d.id), others > 0, duet && state.duet_status,
+                                Object.keys(state.mix_map || {})]);
+    if (key === lastQueueKey) {
+        for (const t of pending) if (t.downloading) patchProgress(playlistEl.querySelector(`[data-pending="${CSS.escape(t.id)}"]`), t);
+        for (const d of downloads) patchProgress(playlistEl.querySelector(`[data-download="${CSS.escape(d.id)}"]`), d);
+        return;
+    }
     lastQueueKey = key;
 
     const list = state.playlist;
@@ -601,11 +640,18 @@ function renderQueue(state) {
                 <span class="track-sub"><span>${sub}</span></span>
             </div>
         </li>`;
-    if (downloading) {
-        html += loadingRow(IS_HOST ? "곡 가져오는 중…" : "호스트가 곡을 추가하는 중…", "YouTube 에서 받고 있어요");
-    }
+    const downloadTitle = IS_HOST ? "곡 가져오는 중…" : "호스트가 곡을 추가하는 중…";
+    html += downloads.map(d => `<li class="track is-loading" data-download="${escHtml(d.id)}">
+            <div class="track-lead"></div>
+            <div class="track-thumb">${progressRingHtml(d)}</div>
+            <div class="track-info">
+                <span class="track-title">${downloadTitle}</span>
+                <span class="track-sub"><span class="dl-sub">${progressText(d)}</span></span>
+            </div>
+        </li>`).join("");
+    if (others) html += loadingRow(downloadTitle, "YouTube 에서 받고 있어요");
     if (duet) html += loadingRow("듀엣 곡 만드는 중", escHtml(state.duet_status));
-    if (!list.length && !pending.length && !downloading && !duet) {
+    if (!list.length && !pending.length && !downloads.length && !others && !duet) {
         html = `<li class="queue-empty">
             <span class="empty-icon">${icon(IS_HOST ? "link" : "headphones")}</span>
             <strong>${IS_HOST ? "첫 곡을 추가해 보세요" : "아직 곡이 없어요"}</strong>
@@ -1060,6 +1106,7 @@ function renderState(state, previous) {
     updateWelcome(state);
     Studio.onState(state);
     Studio.setBusy(duetRunning(state));
+    syncDuetConfirm(state);
     renderPeople(state, previous);
     updateMini();
     if (previous) announce(state, previous);
@@ -1221,7 +1268,8 @@ function announce(state, previous) {
     const wasRunning = duetRunning(previous);
     if (wasRunning && !duetRunning(state) && state.duet_status) {
         const failed = /실패/.test(state.duet_status);
-        toast(failed ? state.duet_status : "듀엣 곡이 준비됐어요. 재생목록에서 확인해 보세요", failed ? "error" : "success", 5000);
+        if (/취소/.test(state.duet_status)) toast(state.duet_status);
+        else toast(failed ? state.duet_status : "듀엣 곡이 준비됐어요. 재생목록에서 확인해 보세요", failed ? "error" : "success", 5000);
     }
 }
 
@@ -1296,6 +1344,31 @@ endSessionBtn.onclick = () => {
     else endSession();
 };
 byId("endConfirmNo").onclick = () => closeModal(endConfirm);
+
+// 듀엣 만들기 전 주의: 서버 작업이 받은 곡을 들고 답을 기다린다 (답이 없으면 서버가 시간이 지나 취소)
+const duetConfirm = byId("duetConfirm");
+let shownConfirm = null;
+function syncDuetConfirm(state) {
+    if (!IS_HOST) return;
+    const c = state.duet_confirm;
+    if (c && c.id !== shownConfirm) {
+        shownConfirm = c.id;
+        byId("duetConfirmKind").textContent = c.label;
+        byId("duetConfirmReasons").innerHTML = c.reasons.map(r => `<li>${escHtml(r)}</li>`).join("");
+        if (duetConfirm.hidden) openModal(duetConfirm);
+    } else if (!c && shownConfirm) {
+        shownConfirm = null;
+        if (!duetConfirm.hidden) closeModal(duetConfirm);
+    }
+}
+function answerDuetConfirm(proceed) {
+    const id = shownConfirm;
+    closeModal(duetConfirm);
+    if (!id) return;
+    postRoom("duet_confirm", {id, proceed}).then(refreshState).catch(error => toast(error.message, "error"));
+}
+byId("duetConfirmNo").onclick = () => answerDuetConfirm(false);
+byId("duetConfirmYes").onclick = () => answerDuetConfirm(true);
 byId("endConfirmYes").onclick = () => endSession();
 endConfirm.addEventListener("click", e => { if (e.target === endConfirm) closeModal(endConfirm); });
 
@@ -1745,6 +1818,7 @@ document.addEventListener("keydown", e => {
     if (e.key === "Escape") {
         if (menuState) closeMenu(true);
         else if (!endConfirm.hidden) closeModal(endConfirm);
+        else if (!duetConfirm.hidden) answerDuetConfirm(false);
         else if (!nameModal.hidden && !nameRequired) closeModal(nameModal);
         return;
     }

@@ -647,6 +647,20 @@ body:not([data-side="people"]) .people-side { display: none !important; }
 .track-thumb img { width: 100%; height: 100%; object-fit: cover; }
 .track-thumb > .icon { width: 20px; height: 20px; }
 .track-thumb .spinner { width: 18px; height: 18px; }
+/* 곡 받기 진행 링 (퍼센트를 모르는 단계는 도는 링) */
+.dl-ring { position: relative; display: grid; place-items: center; width: 38px; height: 38px; }
+.dl-ring svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); }
+.dl-ring circle { fill: none; stroke-width: 3; }
+.dl-ring-track { stroke: rgb(255 255 255 / 0.14); }
+.dl-ring-bar {
+    stroke: var(--accent);
+    stroke-linecap: round;
+    stroke-dasharray: var(--p) 100;
+    transition: stroke-dasharray 0.4s ease;
+}
+.dl-ring-text { font-size: 11px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+.dl-ring.is-indeterminate svg { animation: dl-spin 1s linear infinite; }
+@keyframes dl-spin { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
 .eq-overlay {
     position: absolute;
     inset: 0;
@@ -808,6 +822,41 @@ body.is-dragging { cursor: grabbing; user-select: none; -webkit-user-select: non
 .make-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .make-head strong { font-size: 15px; }
 .make-desc { margin-top: -4px; color: var(--text-2); font-size: 13px; line-height: 1.55; }
+.make-tip { display: flex; align-items: baseline; gap: 8px; margin-top: -4px; color: var(--text); font-size: 13px; line-height: 1.5; }
+.make-tip-label {
+    flex: none;
+    padding: 1px 7px;
+    border-radius: var(--r-pill);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    color: var(--accent);
+    font-size: 11.5px;
+    font-weight: 700;
+}
+/* 세 방식 묶음: 접혀 있으면 한 줄, 누르면 아래로 펼침 */
+.make-group { display: flex; flex-direction: column; gap: 12px; }
+.make-toggle {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    padding: 16px;
+    border-radius: var(--r-lg);
+    background: var(--surface-1);
+    border: 1px solid var(--line);
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+}
+.make-toggle:hover { background: var(--surface-2); }
+.make-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.make-toggle-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.make-toggle-text strong { font-size: 15px; }
+.make-toggle-text small { color: var(--text-2); font-size: 12.5px; }
+.make-chevron { width: 22px; height: 22px; flex: none; color: var(--text-2); transition: transform 0.2s ease; }
+.make-toggle[aria-expanded="true"] .make-chevron { transform: rotate(180deg); }
+.make-options { display: flex; flex-direction: column; gap: 12px; }
+.make-options[hidden] { display: none; }
+.make-options:not([hidden]) { animation: fade-in 0.15s ease; }
 
 /* 듣는 방식 (게스트는 좌우 표시만) */
 .duet-live { display: flex; flex-direction: column; gap: 16px; }
@@ -1287,3 +1336,19 @@ body.is-canvas .toasts {
     align-items: stretch;
     transform: none;
 }
+
+/* 듀엣 만들기 전 주의 */
+.confirm-reasons { display: flex; flex-direction: column; gap: 8px; margin: 14px 0 0; padding: 0; list-style: none; }
+.confirm-reasons li {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--r-sm);
+    background: var(--surface-1);
+    border: 1px solid var(--line);
+    color: var(--text);
+    font-size: 14px;
+}
+.confirm-reasons li::before { content: "!"; flex: none; color: var(--warn); font-weight: 800; }
+.confirm-ask { color: var(--text); font-weight: 600; }

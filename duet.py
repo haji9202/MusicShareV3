@@ -660,3 +660,51 @@ def plan_lr_duet(main_path, sub_path, *, progress=None):
         "gain": {"main": round(target / rm, 4), "sub": round(target / rs, 4)},
         "align": align,
     }
+
+
+############################################################
+# 만들기 전 주의: 두 곡이 듀엣으로 잘 안 맞을 이유 (호스트에게 '그래도 하시겠습니까?' 를 묻는다)
+############################################################
+
+DURATION_GAP_SEC = 30.0   # 두 곡 길이 차이가 이 이상이면 주의
+TEMPO_GAP = 0.08          # 두 배/절반 박자를 접은 뒤에도 템포가 8% 넘게 다르면 주의 (늘이거나 줄이면 소리가 뭉개지기 시작)
+
+
+def duet_warnings(main_path, sub_path, main_duration=0, sub_duration=0):
+    """반환: (사용자에게 보여 줄 이유 목록, 측정값 dict).
+    가사는 직접 읽을 수 없어서 '같은 노래' 판별(looks_like_same_song)로 대신하고,
+    박자는 듀엣 스튜디오의 템포 추정(_tempo_ratio, 두 배/절반 박자 보정)을 쓴다.
+    분석하지 못하면(디코딩 실패 등) 그 항목은 묻지 않는다."""
+    measured = {}
+    same = tempo_ok = True
+    try:
+        sr = ANALYSIS_SR
+        ym, _ = librosa.load(main_path, sr=sr, mono=True)
+        ys, _ = librosa.load(sub_path, sr=sr, mono=True)
+        main_duration = main_duration or len(ym) / sr
+        sub_duration = sub_duration or len(ys) / sr
+        cm = librosa.feature.chroma_cqt(y=ym, sr=sr, hop_length=HOP)
+        cs = librosa.feature.chroma_cqt(y=ys, sr=sr, hop_length=HOP)
+        _, tm, ts, (_, _, resid, _) = choose_key_and_align(cm, cs)
+        same, consistency = looks_like_same_song(tm, ts, resid)
+        measured.update(same_song=bool(same), path_consistency=round(float(consistency), 3),
+                        align_residual_sec=round(float(resid), 3))
+        from duet_studio import _tempo_ratio
+        tmain, tsub, ratio, fold = _tempo_ratio(ym, ys)
+        tempo_ok = round(abs(ratio - 1), 4) <= TEMPO_GAP
+        measured.update(tempo_main=round(tmain, 1), tempo_sub=round(tsub, 1),
+                        tempo_ratio=round(float(ratio), 4), tempo_fold=int(fold))
+    except Exception as e:   # 분석 실패는 주의 이유로 삼지 않는다
+        measured["analysis_error"] = repr(e)
+    gap = abs(float(main_duration or 0) - float(sub_duration or 0))
+    measured.update(main_duration=round(float(main_duration or 0), 1),
+                    sub_duration=round(float(sub_duration or 0), 1), duration_gap=round(gap, 1))
+
+    reasons = []
+    if not same:
+        reasons.append("서로 노래 가사가 달라요")
+    if not tempo_ok:
+        reasons.append(f"박자가 안 맞아요 (메인 {measured['tempo_main']:.0f} BPM · 서브 {measured['tempo_sub']:.0f} BPM)")
+    if gap >= DURATION_GAP_SEC:
+        reasons.append(f"노래 시간이 너무 차이 나요 ({gap:.0f}초 차이)")
+    return reasons, measured

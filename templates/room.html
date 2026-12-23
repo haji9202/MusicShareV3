@@ -286,6 +286,20 @@
     </div>
 </div>
 
+<!-- 듀엣 만들기 전 주의 (두 곡이 잘 안 맞을 이유가 있을 때 호스트에게만) -->
+<div id="duetConfirm" class="modal" hidden>
+    <div class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="duetConfirmTitle" aria-describedby="duetConfirmText">
+        <h2 id="duetConfirmTitle" class="modal-title">두 곡이 잘 안 맞을 수 있어요</h2>
+        <p id="duetConfirmText" class="modal-text"><span id="duetConfirmKind"></span> 만들기 전에 확인해 주세요.</p>
+        <ul id="duetConfirmReasons" class="confirm-reasons"></ul>
+        <p class="modal-text confirm-ask">그래도 하시겠습니까?</p>
+        <div class="modal-actions">
+            <button id="duetConfirmNo" type="button" class="btn btn-ghost btn-lg">취소</button>
+            <button id="duetConfirmYes" type="button" class="btn btn-primary btn-lg">그래도 만들기</button>
+        </div>
+    </div>
+</div>
+
 <!-- 방이 끝났거나, 같은 IP 에서 다른 페이지가 열려 있을 때 -->
 <div id="nameModal" class="modal" hidden>
     <form id="nameForm" class="modal-card" role="dialog" aria-modal="true" aria-labelledby="nameTitle"

@@ -782,6 +782,37 @@ const Studio = (() => {
         if (ui.vswapBtn) ui.vswapBtn.onclick = () => createDuet("vocalswap", {});
         if (ui.obBtn) ui.obBtn.onclick = () => createDuet("onebacking", {});
 
+        // 만드는 방식 묶음: 누르면 펼치고, 마우스가 벗어나면(잠깐 머뭇거려도 되게 조금 기다렸다가)·
+        // 바깥을 누르면·다시 누르면·Esc·Tab 으로 벗어나면 접는다
+        const group = $("makeGroup"), toggle = $("makeToggle"), options = $("makeOptions");
+        if (group && toggle && options) {
+            let leaveTimer = null;
+            const setOpen = open => {
+                clearTimeout(leaveTimer);
+                options.hidden = !open;
+                toggle.setAttribute("aria-expanded", String(open));
+            };
+            toggle.addEventListener("click", () => setOpen(options.hidden));
+            group.addEventListener("pointerleave", e => {
+                if (e.pointerType !== "mouse" || options.hidden) return;
+                clearTimeout(leaveTimer);
+                leaveTimer = setTimeout(() => setOpen(false), 600);
+            });
+            group.addEventListener("pointerenter", () => clearTimeout(leaveTimer));
+            document.addEventListener("pointerdown", e => {
+                if (!options.hidden && !group.contains(e.target)) setOpen(false);
+            });
+            group.addEventListener("keydown", e => {
+                if (e.key === "Escape" && !options.hidden) {
+                    setOpen(false);
+                    toggle.focus();
+                }
+            });
+            group.addEventListener("focusout", e => {
+                if (e.relatedTarget && !group.contains(e.relatedTarget)) setOpen(false);
+            });
+        }
+
         ui.exportBtn.onclick = async () => {
             const track = currentBuffer;
             const kind = track?.manifest?.kind;

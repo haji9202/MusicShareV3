@@ -21,9 +21,17 @@
 
     <div class="step">
         <h4 class="sec-title"><span class="sec-num">2</span>만드는 방식</h4>
+        {# 세 방식은 하나로 접어 두고, 누르면 펼친다. 마우스가 벗어나거나 바깥을 누르면 다시 접힌다 (studio.js) #}
+        <div id="makeGroup" class="make-group">
+        <button id="makeToggle" type="button" class="make-toggle" aria-expanded="false" aria-controls="makeOptions">
+            <span class="make-toggle-text"><strong>DUET MIX · 반주 하나로 · VOCAL SWAP</strong><small>눌러서 방식 고르기</small></span>
+            <svg class="icon make-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+        </button>
+        <div id="makeOptions" class="make-options" hidden>
         <div class="make-card">
             <div class="make-head"><strong>DUET MIX</strong><span class="chip chip-accent">빠름 · 추천</span></div>
             <p class="make-desc">키와 박자를 맞춘 뒤 각 브라우저가 실시간으로 섞어요. 키 맞춤은 재생 중에도 바꿀 수 있어요.</p>
+            <p class="make-tip"><span class="make-tip-label">팁</span>실시간으로 즐기고 싶은 유저에게 추천해요!</p>
             <button id="duetBtn" type="button" class="btn btn-primary btn-block"
                     title="원곡 두 개를 각 브라우저에서 실시간으로 섞습니다 (서버 부담 적음) · Enter">
                 <svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg>DUET MIX 만들기
@@ -32,14 +40,18 @@
         <div class="make-card">
             <div class="make-head"><strong>반주 하나로</strong><span class="chip">ONE BACKING · 보컬 분리</span></div>
             <p class="make-desc">메인 곡은 원곡 그대로 두고, 서브 곡의 <b>보컬만</b> 떼어 얹어요. 반주가 한 겹이라 깔끔해요. 좌우·가운데는 오른쪽에서 골라요.</p>
+            <p class="make-tip"><span class="make-tip-label">팁</span>다른 보컬이 같은 곡을 불렀을 때 추천해요!</p>
             <button id="obBtn" type="button" class="btn btn-ghost btn-block"
                     title="서브 곡 보컬만 분리해 메인 곡 위에 얹습니다. 분리 결과는 곡마다 저장해 다시 씁니다">반주 하나로 만들기</button>
         </div>
         <div class="make-card">
             <div class="make-head"><strong>VOCAL SWAP</strong><span class="chip">보컬 분리 · 다른 노래도 OK</span></div>
             <p class="make-desc">메인 곡의 <b>보컬</b>을 서브 곡의 <b>반주</b>에 얹어요. 키·빠르기는 반주에 맞추고, 다른 노래면 후렴 위치를 제안해요.</p>
+            <p class="make-tip"><span class="make-tip-label">팁</span>노래 가사에 다른 MR을 넣고 싶을 때 추천해요!</p>
             <button id="vswapBtn" type="button" class="btn btn-ghost btn-block"
                     title="메인 곡 보컬 + 서브 곡 반주. 보컬 분리는 처음 한 번만(곡마다 저장)">VOCAL SWAP 만들기</button>
+        </div>
+        </div>
         </div>
         <div class="make-card">
             <div class="make-head"><strong>스튜디오 듀엣</strong><span class="chip">보컬 분석 · 몇 분 걸려요</span></div>
