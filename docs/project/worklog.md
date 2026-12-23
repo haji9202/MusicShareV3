@@ -11,3 +11,4 @@
 2026-12-11 23:33 | [워커] musicsharev3-2 | D-002에 따라 ao/merge-review/project-docs 브랜치 push, master 대상 PR #14 생성(변경 파일 docs/project 4개)
 2026-12-23 18:37 | [워커] music-2 | 하지뮤직 전체 점검 시작(읽기 전용, 기준 origin/master 2659f40)
 2026-12-23 18:41 | [워커] music-2 | 점검 완료: 시험 97개 통과(건너뜀 0, 외부 네트워크 차단), 로컬 실행·방 만들기·참가·종료 정상(서버 오류 0), 의존성은 torch 말고 모두 최신, FFmpeg·Node·Deno 있음, 발견 5건(제안만, 막는 결함 0). 2026-12-11 발견 3건은 기록이 없어 대조 못 함
+2026-12-23 18:48 | [워커] music-2 | 개인 테스트 서버 시작: 127.0.0.1:60001, 코드 2659f40 사본, PID cmd 11480 → python 50488 → 56004, 로그 %TEMP%\hajimusic-test-60001\server.log, 첫 화면 200, FFmpeg·Deno 인식
