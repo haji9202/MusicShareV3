@@ -65,6 +65,14 @@ class UiPagesTest(unittest.TestCase):
         self.assertIn('id="syncState"', guest_html)
         self.assertNotIn('id="playPauseBtn"', guest_html)
 
+    def test_host_and_guest_both_get_left_right_volume(self):
+        guest = client("10.0.1.5")
+        guest.post("/join", data={"code": self.code})
+        for who in (self.host, guest):
+            html = who.get(f"/room/{self.code}").get_data(as_text=True)
+            for element in ("volBox", "volumeBar", "earBtn", "earPanel", "earLeft", "earRight"):
+                self.assertIn(f'id="{element}"', html)
+
 
 if __name__ == "__main__":
     unittest.main()

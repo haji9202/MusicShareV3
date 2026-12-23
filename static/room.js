@@ -91,10 +91,15 @@ let startOffset   = 0;
 // 음량은 기기마다 기억
 let volumeValue = 1.0;
 let muted       = false;
+let earLevels   = {left: 1, right: 1};      // 왼쪽·오른쪽 귀 음량 (전체 음량에 곱해진다, 나에게만)
+let earGains    = null;
 try {
     const saved = JSON.parse(localStorage.getItem("msv3_audio") || "{}");
     if (typeof saved.volume === "number") volumeValue = Math.min(1, Math.max(0, saved.volume));
     muted = !!saved.muted;
+    for (const ear of ["left", "right"]) {
+        if (typeof saved[ear] === "number") earLevels[ear] = Math.min(1, Math.max(0, saved[ear]));
+    }
 } catch (e) {}
 
 // === 작은 도구 ===
@@ -190,6 +195,24 @@ async function postRoom(action, data = {}) {
     return result;
 }
 
+// 모든 소리가 지나는 마지막 단계에서 왼쪽·오른쪽 귀를 따로 줄인다 (둘 다 1이면 원래 소리 그대로)
+function connectEars(ctx, input, output, levels) {
+    // 모노 곡도 양쪽 귀에 나오게 먼저 스테레오로 펼친다
+    input.channelCount = 2;
+    input.channelCountMode = "explicit";
+    input.channelInterpretation = "speakers";
+    const split = ctx.createChannelSplitter(2), merge = ctx.createChannelMerger(2);
+    const gains = {left: ctx.createGain(), right: ctx.createGain()};
+    input.connect(split);
+    ["left", "right"].forEach((ear, i) => {
+        gains[ear].gain.value = levels[ear];
+        split.connect(gains[ear], i);
+        gains[ear].connect(merge, 0, i);
+    });
+    merge.connect(output);
+    return gains;
+}
+
 // === 오디오 켜기 (브라우저 정책상 한 번 눌러야 소리가 난다) ===
 async function enableAudio() {
     if (!audioCtx) {
@@ -197,7 +220,7 @@ async function enableAudio() {
         audioCtx = new AC();
         masterGain = audioCtx.createGain();
         masterGain.gain.value = muted ? 0 : volumeValue;
-        masterGain.connect(audioCtx.destination);
+        earGains = connectEars(audioCtx, masterGain, audioCtx.destination, earLevels);
         audioCtx.onstatechange = onAudioState;
     }
     if (audioCtx.state !== "running") await audioCtx.resume();
@@ -1582,7 +1605,7 @@ function updateVolume() {
         miniMute.setAttribute("aria-pressed", String(!level));
         miniMute.setAttribute("aria-label", level ? "음소거" : "음소거 해제");
     }
-    try { localStorage.setItem("msv3_audio", JSON.stringify({volume: volumeValue, muted})); } catch (e) {}
+    try { localStorage.setItem("msv3_audio", JSON.stringify({volume: volumeValue, muted, ...earLevels})); } catch (e) {}
 }
 
 function toggleMute() {
@@ -1599,6 +1622,40 @@ volumeBar.oninput = () => {
 muteBtn.onclick = toggleMute;
 if (miniMute) miniMute.onclick = toggleMute;
 updateVolume();
+
+// 왼쪽·오른쪽 귀 음량: 음량 테두리(또는 L R 버튼)를 누르면 열리고, 다시 누르거나 바깥을 누르면 닫힌다
+const volBox = byId("volBox"), earBtn = byId("earBtn"), earPanel = byId("earPanel");
+function setEarPanel(open) {
+    earPanel.hidden = !open;
+    earBtn.setAttribute("aria-expanded", String(open));
+}
+for (const [ear, id] of [["left", "earLeft"], ["right", "earRight"]]) {
+    const bar = byId(id);
+    const show = () => {
+        const percent = Math.round(earLevels[ear] * 100) + "%";
+        byId(id + "Val").textContent = percent;
+        bar.style.setProperty("--v", percent);
+    };
+    bar.value = earLevels[ear];
+    show();
+    bar.oninput = () => {
+        earLevels[ear] = Number(bar.value);
+        if (earGains) earGains[ear].gain.setTargetAtTime(earLevels[ear], audioCtx.currentTime, 0.015);
+        show();
+        updateVolume();
+    };
+}
+const volControl = el => el?.closest?.("#muteBtn, #volumeBar, #earPanel");
+let volPressed = null;
+document.addEventListener("pointerdown", e => {
+    volPressed = e.target;
+    if (!earPanel.hidden && !volBox.contains(e.target)) setEarPanel(false);
+});
+volBox.addEventListener("click", e => {
+    // 막대를 끌다가 테두리 위에서 놓아도 click 이 오므로, 누르기 시작한 곳도 본다 (detail 0 은 키보드)
+    if (volControl(e.target) || (e.detail && volControl(volPressed))) return;
+    setEarPanel(earPanel.hidden);
+});
 
 // === 곡 추가 (호스트) ===
 const YT_HOSTS = new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"]);
@@ -1833,6 +1890,7 @@ document.addEventListener("keydown", e => {
         else if (!endConfirm.hidden) closeModal(endConfirm);
         else if (!duetConfirm.hidden) answerDuetConfirm(false);
         else if (!nameModal.hidden && !nameRequired) closeModal(nameModal);
+        else if (!earPanel.hidden) { setEarPanel(false); earBtn.focus(); }
         return;
     }
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;

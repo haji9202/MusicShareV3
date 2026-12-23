@@ -90,11 +90,27 @@
 
         <div class="transport">
             <div class="transport-start">
+                {# 테두리를 누르면 왼쪽·오른쪽 귀 음량이 펼쳐진다. 이 브라우저에만 적용·저장 (room.js) #}
+                <div id="volBox" class="vol-box">
                 <button id="muteBtn" class="icon-btn" type="button" title="음소거 (M)" aria-label="음소거" aria-pressed="false">
                     <svg id="iconVol" class="icon" aria-hidden="true"><use href="#i-volume"/></svg>
                     <svg id="iconMute" class="icon" aria-hidden="true" style="display:none"><use href="#i-mute"/></svg>
                 </button>
                 <input id="volumeBar" class="volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="음량">
+                <button id="earBtn" type="button" class="ear-btn" aria-expanded="false" aria-controls="earPanel"
+                        title="왼쪽·오른쪽 음량 따로 조절" aria-label="왼쪽·오른쪽 음량 따로 조절">
+                    <span class="ear-tag ear-l" aria-hidden="true">L</span><span class="ear-tag ear-r" aria-hidden="true">R</span>
+                </button>
+                <div id="earPanel" class="ear-panel" role="group" aria-label="왼쪽·오른쪽 음량 (나에게만)" hidden>
+                    <label class="ear-row ear-l"><span class="ear-tag ear-l">L</span><span class="ear-name">왼쪽</span>
+                        <input id="earLeft" class="range" type="range" min="0" max="1" step="0.01" value="1" aria-label="왼쪽 음량">
+                        <span id="earLeftVal" class="ear-val">100%</span></label>
+                    <label class="ear-row ear-r"><span class="ear-tag ear-r">R</span><span class="ear-name">오른쪽</span>
+                        <input id="earRight" class="range" type="range" min="0" max="1" step="0.01" value="1" aria-label="오른쪽 음량">
+                        <span id="earRightVal" class="ear-val">100%</span></label>
+                    <p class="ear-note">내 소리에만 적용돼요</p>
+                </div>
+                </div>
             </div>
             <div class="transport-main">
                 {% if host %}

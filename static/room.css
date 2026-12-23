@@ -315,6 +315,67 @@ body.is-playing .i-pause { display: block; }
 
 .volume { width: 120px; accent-color: #fff; cursor: pointer; }
 
+/* 음량 테두리: 누르면 왼쪽(진파랑)·오른쪽(오렌지) 귀 음량이 위로 펼쳐진다 */
+.vol-box {
+    --ear-l: #2f6bff;
+    --ear-r: #ff8a1f;
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px 2px 4px;
+    border: 1.5px solid var(--line-strong);
+    border-radius: var(--r-pill);
+    cursor: pointer;
+    transition: border-color var(--dur-1), background var(--dur-1);
+}
+.vol-box:hover { border-color: rgb(255 255 255 / 0.4); }
+.vol-box:has(.ear-btn[aria-expanded="true"]) { border-color: rgb(255 255 255 / 0.55); background: var(--surface-1); }
+.ear-btn { display: inline-flex; gap: 3px; padding: 8px 4px; border-radius: var(--r-xs); cursor: pointer; }
+.ear-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ear-tag {
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    flex: none;
+    border-radius: 5px;
+    font-size: 11px;
+    font-weight: 800;
+}
+.ear-tag.ear-l { background: var(--ear-l); color: #fff; }
+.ear-tag.ear-r { background: var(--ear-r); color: #1a0d00; }
+.ear-panel {
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 8px);
+    z-index: 5;
+    display: grid;
+    gap: 10px;
+    width: 270px;
+    padding: 14px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-md);
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-1);
+    cursor: default;
+}
+.ear-panel[hidden] { display: none; }
+.ear-row { display: grid; grid-template-columns: 18px 44px minmax(0, 1fr) 40px; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+/* accent-color 는 진파랑일 때 빈 칸을 흰색으로 바꿔 버려서 막대를 직접 그린다 */
+.ear-row.ear-l { --ear: var(--ear-l); }
+.ear-row.ear-r { --ear: var(--ear-r); }
+.ear-row .range {
+    appearance: none;
+    border-radius: var(--r-xs);
+    background: linear-gradient(to right, var(--ear) var(--v, 100%), rgb(255 255 255 / 0.18) var(--v, 100%)) center / 100% 6px no-repeat;
+}
+.ear-row .range:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ear-row .range::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; border: 0; border-radius: 50%; background: var(--ear); }
+.ear-row .range::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: var(--ear); }
+.ear-val { text-align: right; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.ear-note { color: var(--text-3); font-size: 12px; }
+
 /* 듀엣 버튼: 듀엣 곡이 나오면 곡 색으로 빛난다 */
 .duet-jump { position: relative; color: var(--text-2); }
 .duet-jump:hover { color: var(--text); }
