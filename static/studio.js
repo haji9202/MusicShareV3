@@ -853,27 +853,40 @@ const Studio = (() => {
         if (ui.obBtn) ui.obBtn.onclick = () => createDuet("onebacking");
 
         // 만드는 방식 묶음: 누르면 펼치고, 마우스가 벗어나면(잠깐 머뭇거려도 되게 조금 기다렸다가)·
-        // 바깥을 누르면·다시 누르면·Esc·Tab 으로 벗어나면 접는다
+        // 바깥을 누르면·다시 누르면·Esc·Tab 으로 벗어나면 접는다. 움직임은 room.css 의 transition 이 맡고,
+        // 접힌(접히는 중인) 동안은 inert 라서 안의 버튼을 누르거나 초점을 둘 수 없다
         const group = $("makeGroup"), toggle = $("makeToggle"), options = $("makeOptions");
         if (group && toggle && options) {
-            let leaveTimer = null;
+            const CLOSE_MS = 240;           // room.css 의 접히는 시간
+            let leaveTimer = null, leftAt = -Infinity;
+            const isOpen = () => !options.inert;
             const setOpen = open => {
                 clearTimeout(leaveTimer);
-                options.hidden = !open;
+                leftAt = -Infinity;
+                options.inert = !open;
+                options.classList.toggle("is-open", open);
                 toggle.setAttribute("aria-expanded", String(open));
             };
-            toggle.addEventListener("click", () => setOpen(options.hidden));
+            toggle.addEventListener("click", () => setOpen(!isOpen()));
             group.addEventListener("pointerleave", e => {
-                if (e.pointerType !== "mouse" || options.hidden) return;
+                if (e.pointerType !== "mouse" || !isOpen()) return;
                 clearTimeout(leaveTimer);
-                leaveTimer = setTimeout(() => setOpen(false), 600);
+                leaveTimer = setTimeout(() => {
+                    setOpen(false);
+                    leftAt = performance.now();
+                }, 600);
             });
             group.addEventListener("pointerenter", () => clearTimeout(leaveTimer));
+            // 벗어나서 접히는 중에 다시 들어오면 되돌린다. 화면이 밀려 마우스 밑으로 들어온 것은
+            // 세지 않으려고(열림·닫힘 반복 방지) 마우스를 실제로 움직였을 때만
+            group.addEventListener("pointermove", e => {
+                if (performance.now() - leftAt < CLOSE_MS && (e.movementX || e.movementY)) setOpen(true);
+            });
             document.addEventListener("pointerdown", e => {
-                if (!options.hidden && !group.contains(e.target)) setOpen(false);
+                if (isOpen() && !group.contains(e.target)) setOpen(false);
             });
             group.addEventListener("keydown", e => {
-                if (e.key === "Escape" && !options.hidden) {
+                if (e.key === "Escape" && isOpen()) {
                     setOpen(false);
                     toggle.focus();
                 }

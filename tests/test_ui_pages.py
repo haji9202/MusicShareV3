@@ -65,6 +65,11 @@ class UiPagesTest(unittest.TestCase):
         self.assertIn('id="syncState"', guest_html)
         self.assertNotIn('id="playPauseBtn"', guest_html)
 
+    def test_make_options_start_closed_and_unfocusable(self):
+        html = self.host.get(f"/room/{self.code}").get_data(as_text=True)
+        self.assertIn('aria-expanded="false" aria-controls="makeOptions"', html)
+        self.assertIn('<div id="makeOptions" class="make-options" inert>', html)   # 접힌 동안 초점·클릭 불가
+
     def test_host_and_guest_both_get_left_right_volume(self):
         guest = client("10.0.1.5")
         guest.post("/join", data={"code": self.code})
