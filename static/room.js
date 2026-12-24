@@ -1625,10 +1625,16 @@ updateVolume();
 
 // 왼쪽·오른쪽 귀 음량: 음량 테두리(또는 L R 버튼)를 누르면 열리고, 다시 누르거나 바깥을 누르면 닫힌다
 const volBox = byId("volBox"), earBtn = byId("earBtn"), earPanel = byId("earPanel");
+// 닫힌(닫히는 중인) 동안은 inert 라서 막대를 누르거나 초점을 둘 수 없다. 움직임은 room.css
+const earOpen = () => !earPanel.inert;
 function setEarPanel(open) {
-    earPanel.hidden = !open;
+    earPanel.inert = !open;
+    earPanel.classList.toggle("is-open", open);
     earBtn.setAttribute("aria-expanded", String(open));
+    if (open && !isCanvas()) earPanel.scrollIntoView({block: "nearest", behavior: smooth()});
 }
+setEarPanel(false);
+earPanel.hidden = false;
 for (const [ear, id] of [["left", "earLeft"], ["right", "earRight"]]) {
     const bar = byId(id);
     const show = () => {
@@ -1649,12 +1655,12 @@ const volControl = el => el?.closest?.("#muteBtn, #volumeBar, #earPanel");
 let volPressed = null;
 document.addEventListener("pointerdown", e => {
     volPressed = e.target;
-    if (!earPanel.hidden && !volBox.contains(e.target)) setEarPanel(false);
+    if (earOpen() && !volBox.contains(e.target)) setEarPanel(false);
 });
 volBox.addEventListener("click", e => {
     // 막대를 끌다가 테두리 위에서 놓아도 click 이 오므로, 누르기 시작한 곳도 본다 (detail 0 은 키보드)
     if (volControl(e.target) || (e.detail && volControl(volPressed))) return;
-    setEarPanel(earPanel.hidden);
+    setEarPanel(!earOpen());
 });
 
 // === 곡 추가 (호스트) ===
@@ -1890,7 +1896,7 @@ document.addEventListener("keydown", e => {
         else if (!endConfirm.hidden) closeModal(endConfirm);
         else if (!duetConfirm.hidden) answerDuetConfirm(false);
         else if (!nameModal.hidden && !nameRequired) closeModal(nameModal);
-        else if (!earPanel.hidden) { setEarPanel(false); earBtn.focus(); }
+        else if (earOpen()) { setEarPanel(false); earBtn.focus(); }
         return;
     }
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
