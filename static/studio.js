@@ -857,7 +857,7 @@ const Studio = (() => {
         // 접힌(접히는 중인) 동안은 inert 라서 안의 버튼을 누르거나 초점을 둘 수 없다
         const group = $("makeGroup"), toggle = $("makeToggle"), options = $("makeOptions");
         if (group && toggle && options) {
-            const CLOSE_MS = 240;           // room.css 의 접히는 시간
+            const CLOSE_MS = 600;           // room.css 의 접히는 시간
             let leaveTimer = null, leftAt = -Infinity;
             const isOpen = () => !options.inert;
             const setOpen = open => {

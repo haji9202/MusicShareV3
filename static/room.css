@@ -922,30 +922,30 @@ body.is-dragging { cursor: grabbing; user-select: none; -webkit-user-select: non
 .make-chevron { width: 22px; height: 22px; flex: none; color: var(--text-2); transition: transform 0.2s ease; }
 .make-toggle[aria-expanded="true"] .make-chevron { transform: rotate(180deg); }
 /* 높이(0fr ↔ 1fr)와 카드를 transition 으로만 움직여서, 도중에 방향이 바뀌어도 그 자리에서 되돌아간다.
-   여기 적힌 값은 접힐 때(짧고 튕김 없음), .is-open 은 펼칠 때(카드만 가볍게 튀어나옴) */
+   여기 적힌 값은 접힐 때(튕김 없음, 카드는 끝에 가서야 흐려짐), .is-open 은 펼칠 때(카드만 가볍게 튀어나옴) */
 .make-options {
     display: grid;
     grid-template-rows: 0fr;
     margin: 0 -6px;
     visibility: hidden;
-    transition: grid-template-rows 0.24s cubic-bezier(0.4, 0, 0.2, 1), visibility 0s 0.24s;
+    transition: grid-template-rows 0.6s cubic-bezier(0.45, 0.05, 0.5, 0.95), visibility 0s 0.6s;
 }
 .make-options.is-open {
     grid-template-rows: 1fr;
     visibility: visible;
-    transition: grid-template-rows 0.36s var(--ease), visibility 0s;
+    transition: grid-template-rows 0.5s var(--ease), visibility 0s;
 }
 .make-clip { min-height: 0; overflow: hidden; }
 .make-list { display: flex; flex-direction: column; gap: 12px; padding: 12px 6px 6px; }
 .make-list .make-card {
     opacity: 0;
     transform: translateY(-24px) scale(0.92);
-    transition: opacity 0.16s ease, transform 0.24s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: opacity 0.6s cubic-bezier(0.7, 0, 0.9, 0.4), transform 0.6s cubic-bezier(0.45, 0.05, 0.5, 0.95);
 }
 .make-options.is-open .make-card {
     opacity: 1;
     transform: none;
-    transition: opacity 0.18s ease var(--delay, 0s), transform 0.42s cubic-bezier(0.34, 1.6, 0.64, 1) var(--delay, 0s);
+    transition: opacity 0.26s ease var(--delay, 0s), transform 0.46s cubic-bezier(0.34, 1.6, 0.64, 1) var(--delay, 0s);
 }
 .make-options.is-open .make-card:nth-child(2) { --delay: 0.04s; }
 .make-options.is-open .make-card:nth-child(3) { --delay: 0.08s; }
