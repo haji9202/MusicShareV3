@@ -1,6 +1,6 @@
 {# 듣는 방식 ('듀엣' 탭 오른쪽 칸). 게스트는 좌우 표시만, 호스트는 조작까지.
    설정은 방 전체에 저장되어 지금 듀엣 곡과 다음 듀엣 곡에 바로 적용되고, 게스트에게도 같이 적용된다.
-   듀엣 곡이 재생 중이면 studio.js 가 body[data-duet="mix"|"studio"|"onebacking"|"swap"] 를 붙여 그 종류에 맞는 것만 남긴다 #}
+   듀엣 곡이 재생 중이면 studio.js 가 body[data-duet="mix"|"onebacking"|"swap"] 를 붙여 그 종류에 맞는 것만 남긴다 #}
 <section id="duetCard" class="duet-live" aria-labelledby="duetCardTitle" tabindex="-1">
     <div class="live-head">
         <h3 id="duetCardTitle" class="col-title">듣는 방식</h3>
@@ -28,9 +28,13 @@
         <div id="studioMode" class="seg seg-grid" role="radiogroup" aria-labelledby="studioModeLabel">
             <label><input type="radio" name="studioMode" value="stereo" checked>좌우 고정</label>
             <label><input type="radio" name="studioMode" value="sweep">좌우 넘기기</label>
-            <label class="studio-only"><input type="radio" name="studioMode" value="alternate">소절 번갈아<small>스튜디오 듀엣</small></label>
-            <label class="studio-only"><input type="radio" name="studioMode" value="follow">높은 목소리<small>스튜디오 듀엣</small></label>
+            <label class="analysis-only"><input type="radio" name="studioMode" value="alternate">소절 번갈아<small>보컬 분석</small></label>
+            <label class="analysis-only"><input type="radio" name="studioMode" value="follow">높은 목소리<small>보컬 분석</small></label>
         </div>
+    </div>
+    <div id="duetAnalysis" class="duet-analysis analysis-only">
+        <p id="duetAnalysisText" role="status"></p>
+        <button id="duetAnalysisBtn" type="button" class="btn btn-ghost" hidden></button>
     </div>
     <div class="toggle-row voices-only">
         <button id="studioSwap" type="button" class="toggle" aria-pressed="false" title="왼쪽·오른쪽 귀 바꾸기">
@@ -41,7 +45,7 @@
             <svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg>동시 음향
         </button>
     </div>
-    <div class="opt mix-only">
+    <div class="opt">
         <span class="opt-label" id="duetKeyLabel">키 <small>DUET MIX · 보컬 분리</small></span>
         <div id="duetKey" class="seg" role="radiogroup" aria-labelledby="duetKeyLabel">
             <label><input type="radio" name="duetKey" value="normal" checked>키 맞춤</label>
@@ -54,15 +58,17 @@
             <input id="studioPan" class="range" type="range" min="0" max="1" step="0.05" value="1"></label>
         <label class="slider voices-only"><span>넘기기 주기</span><output id="studioSweepVal" for="studioSweep">16초</output>
             <input id="studioSweep" class="range" type="range" min="4" max="60" value="16"></label>
-        <label class="slider studio-only"><span>쉬는 쪽 음량</span><output id="studioOtherVal" for="studioOther">15%</output>
+        <label class="slider analysis-only"><span>쉬는 쪽 음량</span><output id="studioOtherVal" for="studioOther">15%</output>
             <input id="studioOther" class="range" type="range" min="0" max="1" step="0.05" value="0.15"></label>
-        <label class="slider studio-only"><span>화음 음량</span><output id="studioHarmVal" for="studioHarm">35%</output>
+        <label class="slider analysis-only"><span>화음 음량</span><output id="studioHarmVal" for="studioHarm">35%</output>
             <input id="studioHarm" class="range" type="range" min="0" max="1" step="0.05" value="0.35"></label>
     </div>
-    <div class="switch-list studio-only">
-        <label class="switch-row"><span>성량 맞춤<small>작은 쪽 목소리를 키워요</small></span>
+    <div class="switch-list analysis-only">
+        <label class="switch-row"><span>화음 <em class="need-tag">보컬 분석</em><small>메인 목소리 3도 위에 화음을 얹어요</small></span>
+            <input id="studioHarmony" class="switch" type="checkbox"></label>
+        <label class="switch-row"><span>성량 맞춤 <em class="need-tag">보컬 분석</em><small>작은 쪽 목소리를 키워요</small></span>
             <input id="studioLoud" class="switch" type="checkbox"></label>
-        <label class="switch-row"><span>코러스 메꾸기<small>메인이 쉴 때 다른 쪽을 올려요</small></span>
+        <label class="switch-row"><span>코러스 메꾸기 <em class="need-tag">보컬 분석</em><small>소절 번갈아·높은 목소리에서, 메인이 쉴 때 다른 쪽을 올려요</small></span>
             <input id="studioChorus" class="switch" type="checkbox"></label>
     </div>
     <button id="duetExportBtn" type="button" class="btn btn-ghost btn-block duet-export"

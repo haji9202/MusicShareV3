@@ -1,21 +1,15 @@
 """
-듀엣 스튜디오 (추가 기능) 엔진
+DUET MIX 보컬 분석 + 박자 맞춤 도구
 
-완성된 믹스 파일 하나 대신, 브라우저에서 실시간으로 섞을 수 있게
-  - 메인 / 서브 트랙 (메인 타임라인에 정렬, 모노)
-  - 화음 트랙 (선택)
-  - 분석 데이터 (.duet JSON, 0.1초 단위)
-를 만든다. 실제로 들리는 소리는 원곡 그대로이고(키 맞춤 시 피치시프트만),
-보컬 분리 결과는 분석과 화음 생성에만 쓴다.
-
-분석 데이터
-  vm / vs : 메인 / 서브 보컬 크기(dB)
+analyze_duet: 이미 만든 DUET MIX 에 보컬 분석이 필요한 듣는 방식(소절 번갈아, 높은 목소리, 화음,
+성량 맞춤, 코러스 메꾸기)을 쓸 수 있게 분석값과 화음 트랙을 더한다. 재생하는 소리와 시간 대응표
+(time_map)는 그대로 두고, 서브의 값을 time_map 으로 메인 시각에 옮겨 적는다 (0.1초 단위).
+  vm / vs : 메인 / 서브 보컬 크기(dB, 두 곡 음량 배율 적용)
   am / as : 메인 / 서브 보컬이 나오는 중인지 (0/1)
-  pm / ps : 메인 / 서브 보컬 음높이(MIDI, 없으면 null)
-  high    : 더 높게 부르는 쪽 (0=메인, 1=서브), 1.5초 이상 유지돼야 바뀜
+  high    : 더 높게 부르는 쪽 (0=메인, 1=서브), 1.5초 이상 유지돼야 바뀜. high_off 는 '원키'일 때
   phrases : 소절(가사 줄) 경계 시각 목록
+박자 맞춤(beat_plan 등)은 다른 노래끼리 맞출 때 duet.py 가 쓴다.
 """
-import json
 import os
 
 import numpy as np
@@ -77,26 +71,6 @@ def _fit(y, n):
 ############################################################
 # 정렬
 ############################################################
-
-def align_same_song(ym, ys):
-    """같은 노래의 두 버전: 화성 DTW (duet.py 와 동일).
-    템포·구조가 달라 같은 노래로 보기 어려우면 박자 맞춤(align_different_song)으로 바꾼다."""
-    cm, cs = duet._chroma(ym), duet._chroma(ys)
-    k, tm, ts, (a, b, resid, inlier) = duet.choose_key_and_align(cm, cs)
-    same, consistency = duet.looks_like_same_song(tm, ts, resid)
-    if not same:
-        ys, k, cm, info = align_different_song(ym, ys)
-        info["auto_different_song"] = True
-        info["path_consistency"] = round(consistency, 2)
-        return ys, k, cm, info
-    vm, vs = duet.vocals_for_alignment(ym), duet.vocals_for_alignment(ys)
-    ys, mode, a, offset, share = duet.align_same_song_map(ym, ys, tm, ts, k=k, vm=vm, vs=vs)
-    return ys, k, cm, {"align_mode": mode, "tempo_ratio": round(a, 5),
-                       "offset_sec": None if offset is None else round(offset, 3),
-                       "align_residual_sec": round(resid, 3),
-                       "vocal_aligned": vm is not None,
-                       "on_line_share": round(share, 2)}
-
 
 def precise_tempo(y22):
     """librosa 템포는 거칠게 반올림된다(예: 실제 100.0 → 99.4). 박 위치의 기울기로 정밀하게 구한다.
@@ -341,17 +315,25 @@ def high_side(pm, ps, default=0, hold_frames=15):
     return out
 
 
-def phrase_boundaries(vocal_mix, duration, prominence=6.0, min_len=2.5, max_len=10.0):
+PHRASE_RATE = 20               # 소절 경계를 찾는 해상도 (초당 프레임)
+
+
+def _power(vocal):
+    """소리 크기(제곱 평균)를 PHRASE_RATE 단위로"""
+    hop = SR // PHRASE_RATE
+    n = len(vocal) // hop
+    return np.mean(vocal[: n * hop].reshape(n, hop) ** 2, axis=1)
+
+
+def phrase_boundaries(power, duration, prominence=6.0, min_len=2.5, max_len=10.0):
     """
-    소절(가사 한 줄) 경계: 두 보컬을 합친 소리 크기가 잠깐 '푹 꺼지는' 지점.
+    소절(가사 한 줄) 경계: 두 보컬을 합친 소리 크기(power)가 잠깐 '푹 꺼지는' 지점.
     보컬 분리 결과에는 잔향이 남아 완전한 무음이 거의 없어서, 절대 크기 대신 상대적인 골을 찾는다.
     min_len 보다 짧은 소절은 만들지 않고, max_len 보다 긴 구간은 가장 깊은 골(없으면 가운데)에서 나눈다.
     """
     from scipy.signal import find_peaks
-    rate = 20
-    hop = SR // rate
-    n = len(vocal_mix) // hop
-    db = 20 * np.log10(np.sqrt(np.mean(vocal_mix[: n * hop].reshape(n, hop) ** 2, axis=1)) + 1e-9)
+    rate = PHRASE_RATE
+    db = 20 * np.log10(np.sqrt(power) + 1e-9)
     db = np.convolve(db, np.ones(3) / 3, mode="same")
     pk, _ = find_peaks(-db, prominence=prominence, distance=int(min_len * rate))
     bounds = list(pk / rate)
@@ -371,8 +353,7 @@ def phrase_boundaries(vocal_mix, duration, prominence=6.0, min_len=2.5, max_len=
             a = cut
         if b < duration:
             out.append(round(b, 2))
-    out = sorted(set(out))
-    return out, len(out) + 1
+    return sorted(set(out))
 
 
 ############################################################
@@ -418,113 +399,71 @@ def harmony_track(vocal, tonic, mode):
 
 
 ############################################################
-# 전체
+# DUET MIX 에 분석값 더하기
 ############################################################
 
-def build_studio(main_path, sub_path, out_dir, prefix, *, same_song=True,
-                 key_match="formant", harmony=True, device=None, progress=None,
-                 title=None):
+def sub_times(knots, t):
+    """메인 시각 t(배열) → 그때 들리는 서브 시각. studio.js scheduleStretch 와 같은 규칙
+    (거의 수직인 구간은 정상 속도로 재생하다가 다음 점에서 건너뛴다)"""
+    k = np.asarray(knots, dtype=float)
+    j = np.clip(np.searchsorted(k[:, 0], t, side="right") - 1, 0, len(k) - 2)
+    slope = (k[j + 1, 1] - k[j, 1]) / (k[j + 1, 0] - k[j, 0])
+    slope = np.where((slope > 0.25) & (slope < 4), slope, 1.0)
+    return k[j, 1] + (t - k[j, 0]) * slope
+
+
+def _on_main_time(values, knots, n, rate, fill):
+    """서브 시각 기준 값(초당 rate 개)을 메인 시각 n 칸으로. 서브가 없는 곳은 fill"""
+    i = np.floor(sub_times(knots, (np.arange(n) + 0.5) / rate) * rate).astype(int)
+    ok = (i >= 0) & (i < len(values))
+    return np.where(ok, np.asarray(values)[np.clip(i, 0, len(values) - 1)], fill)
+
+
+def analyze_duet(plan, main_vocals, sub_vocals, harmony_path, *, progress=None):
     """
-    key_match: "formant"(목소리 톤 유지) / "normal" / "off"
-    반환: manifest dict (out_dir/prefix.duet 로도 저장)
+    plan: plan_lr_duet 이 만든 DUET MIX 설정값, main_vocals·sub_vocals: 분리해 둔 보컬 파일.
+    harmony_path 에 화음 트랙(메인 원곡의 시각·키)을 쓴다. 재생할 때 메인과 같은 반음만큼 올리면
+    키 맞춤·톤 유지·원키 어느 쪽이든 메인과 어긋나지 않는다.
+    반환: DUET MIX manifest 에 더할 분석값
     """
-    _log(progress, "곡 불러오는 중")
-    ym, _ = librosa.load(main_path, sr=SR, mono=True)
-    ys, _ = librosa.load(sub_path, sr=SR, mono=True)
-    n = len(ym)
+    knots, gain, shift = plan["time_map"], plan["gain"], plan["pitch_shift"]
+    n = int(np.ceil(plan["duration"] * FPS))
+    vm, _ = librosa.load(main_vocals, sr=SR, mono=True)
+    vs, _ = librosa.load(sub_vocals, sr=SR, mono=True)
 
-    _log(progress, "시간 정렬 중" if same_song else "박자 맞추는 중")
-    if same_song:
-        ys, k, cm, align = align_same_song(ym, ys)
-    else:
-        ys, k, cm, align = align_different_song(ym, ys)
-    ys = _fit(ys, n)
+    _log(progress, "목소리 크기·높이 분석 중")
+    dbm, am, pm = vocal_features(vm, n)
+    dbs, as_, ps = vocal_features(vs, int(np.ceil(len(vs) / (SR // FPS))))
+    dbs = _on_main_time(dbs, knots, n, FPS, -120.0)
+    as_ = _on_main_time(as_, knots, n, FPS, 0)
+    ps = _on_main_time(ps, knots, n, FPS, np.nan)
+    dbm, dbs = dbm + 20 * np.log10(gain["main"]), dbs + 20 * np.log10(gain["sub"])
 
-    key_m = duet.detect_key(cm)
-    main_is_lower = k <= 6
-    shift = (k if main_is_lower else 12 - k) % 12
-    if key_match == "off":
-        shift = 0
-    if shift:
-        _log(progress, f"{'메인' if main_is_lower else '서브'} 곡 +{shift}반음 키 맞춤"
-                       f"{' (목소리 톤 유지)' if key_match == 'formant' else ''}")
-        if main_is_lower:
-            ym = _shift_pitch(ym, float(shift), preserve_formants=(key_match == "formant"))
-        else:
-            ys = _shift_pitch(ys, float(shift), preserve_formants=(key_match == "formant"))
-    # 키 맞춤 후 메인 키 (화음 기준)
-    tonic = (key_m["tonic"] + (shift if main_is_lower else 0)) % 12
+    main_is_lower = plan["lower"] == "main"
+    default = 1 if main_is_lower else 0             # 같은 음이면 원래 키가 높은 쪽
+    high_off = high_side(pm, ps, default)
+    high = high_side(pm + (shift if main_is_lower else 0), ps + (0 if main_is_lower else shift), default)
 
-    # 음량 맞춤 (소리 나는 구간 RMS)
-    def active_rms(x):
-        fr = librosa.feature.rms(y=x, frame_length=4096, hop_length=2048)[0]
-        fr = fr[fr >= np.percentile(fr, 30)]
-        return float(np.sqrt(np.mean(fr ** 2))) + 1e-9
-    target = max(active_rms(ym), active_rms(ys))
-    ym = ym * (target / active_rms(ym))
-    ys = ys * (target / active_rms(ys))
-    peak = max(np.max(np.abs(ym)), np.max(np.abs(ys)))
-    if peak > 0.98:
-        ym, ys = ym * 0.98 / peak, ys * 0.98 / peak
+    n20 = int(plan["duration"] * PHRASE_RATE)
+    power = _fit(_power(vm), n20) * gain["main"] ** 2
+    power = power + _on_main_time(_power(vs), knots, n20, PHRASE_RATE, 0.0) * gain["sub"] ** 2
+    phrases = phrase_boundaries(power, plan["duration"])
 
-    _log(progress, "보컬 분석 중 (분리)")
-    import torch
-    dev = device or ("cuda" if torch.cuda.is_available() else "cpu")
-    vm, _ = duet.separate(np.stack([ym, ym]), dev)
-    vs, _ = duet.separate(np.stack([ys, ys]), dev)
-    vm, vs = vm.mean(0), vs.mean(0)
+    _log(progress, "화음 트랙 만드는 중")
+    tonic, mode = plan["main_key"].split()
+    harm = harmony_track(vm, KEY_NAMES.index(tonic), mode)
+    if np.any(harm):                                # 메인 보컬과 같은 크기로
+        harm = harm * (np.sqrt(np.mean(vm ** 2)) / np.sqrt(np.mean(harm[harm != 0] ** 2)))
+    sf.write(harmony_path, np.clip(harm, -0.98, 0.98), SR)
 
-    n_frames = int(np.ceil(n / (SR // FPS)))
-    dbm, am, pm = vocal_features(vm, n_frames)
-    dbs, as_, ps = vocal_features(vs, n_frames)
-    high = high_side(pm, ps, default=0 if not main_is_lower else 1)
-    bounds, n_phr = phrase_boundaries(vm + vs, n / SR)
-
-    harm = None
-    if harmony:
-        _log(progress, "화음 트랙 만드는 중")
-        harm = harmony_track(vm, tonic, key_m["mode"])
-        h_rms = np.sqrt(np.mean(harm[harm != 0] ** 2)) if np.any(harm) else 0
-        v_rms = np.sqrt(np.mean(vm ** 2)) + 1e-9
-        if h_rms > 0:
-            harm = harm * (v_rms / h_rms)
-        harm = np.clip(harm, -0.98, 0.98)
-
-    _log(progress, "저장 중")
-    os.makedirs(out_dir, exist_ok=True)
-    stems = {"main": f"{prefix}_main.mp3", "sub": f"{prefix}_sub.mp3"}
-    sf.write(os.path.join(out_dir, stems["main"]), ym.astype(np.float32), SR)
-    sf.write(os.path.join(out_dir, stems["sub"]), ys.astype(np.float32), SR)
-    if harm is not None:
-        stems["harmony"] = f"{prefix}_harmony.mp3"
-        sf.write(os.path.join(out_dir, stems["harmony"]), harm, SR)
-
-    def r1(a):
-        return [None if not np.isfinite(v) else round(float(v), 1) for v in a]
-
-    manifest = {
-        "version": 1,
-        "title": title or prefix,
-        "duration": round(n / SR, 3),
+    return {
         "fps": FPS,
-        "stems": stems,
-        "same_song": bool(same_song),
-        "key_match": key_match,
-        "main_key": key_m["name"],
-        "target_key": f"{KEY_NAMES[tonic]} {key_m['mode']}",
-        "sub_minus_main_semitones": int(k),
-        "lower": "main" if main_is_lower else "sub",
-        "pitch_shift": int(shift),
-        "align": align,
-        "phrases": bounds,
+        "phrases": phrases,
         "frames": {
-            "vm": r1(dbm), "vs": r1(dbs),
+            "vm": [round(float(v), 1) for v in dbm], "vs": [round(float(v), 1) for v in dbs],
             "am": am.astype(int).tolist(), "as": as_.astype(int).tolist(),
-            "pm": r1(pm), "ps": r1(ps),
-            "high": high.astype(int).tolist(),
+            "high": high.astype(int).tolist(), "high_off": high_off.astype(int).tolist(),
         },
+        "stems": {"harmony": os.path.basename(harmony_path)},
+        "gain": {"harmony": gain["main"]},
     }
-    with open(os.path.join(out_dir, f"{prefix}.duet"), "w", encoding="utf-8") as f:
-        json.dump(manifest, f, ensure_ascii=False)
-    manifest["n_phrases"] = n_phr
-    return manifest

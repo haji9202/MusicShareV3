@@ -108,14 +108,14 @@ class RoomIntegrationTest(unittest.TestCase):
         self.assertEqual(state["track_meta"]["third_auto.mp3"]["duration"], 24)
         self.assertEqual(set(state["playlist"]), set(state["track_meta"]))
 
-    def test_finishing_studio_track_advances_once_and_detaches_stems(self):
-        self.add_track("studio_test.duet")
-        stem = str(self.room_dir / "studio_test_main.mp3")
+    def test_finishing_duet_track_advances_once_and_detaches_stems(self):
+        self.add_track("duet_test.duet")
+        stem = str(self.room_dir / "duet_test_main.mp3")
         music.update_room(self.code, stems={Path(stem).name: stem}, is_playing=True)
         self.add_track("next.mp3")
         api = f"/api/remove_from_playlist/{self.code}"
         for _ in range(2):
-            self.host.post(api, json={"path": "studio_test.duet", "finished": True})
+            self.host.post(api, json={"path": "duet_test.duet", "finished": True})
         state = self.state()
         self.assertEqual(state["playlist"], ["next.mp3"])
         self.assertEqual(state["current_file"], "next.mp3")

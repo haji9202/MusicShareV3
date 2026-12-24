@@ -186,8 +186,8 @@ class RoomLinkTest(unittest.TestCase):
         self.assertIs(fn, music.load_worker)
         self.assertEqual(args[1], STANDARD)             # yt-dlp 에는 다시 만든 표준 주소만 넘어간다
 
-    def test_duet_and_studio_accept_only_youtube_links(self):
-        for api in ("duet", "studio"):
+    def test_duet_accepts_only_youtube_links(self):
+        for api in ("duet", "vocalswap", "onebacking"):
             for main, sub in ((f"https://youtu.be/{V}", "http://169.254.169.254/latest/meta-data/"),
                               ("https://example.com/a.mp3", STANDARD)):
                 r = self.host.post(f"/api/{api}/{self.code}", json={"main_url": main, "sub_url": sub})
@@ -196,10 +196,10 @@ class RoomLinkTest(unittest.TestCase):
         self.assertEqual(self.launched, [])
         self.assertFalse(self.state()["is_loading"])
 
-        self.host.post(f"/api/studio/{self.code}",
+        self.host.post(f"/api/duet/{self.code}",
                        json={"main_url": f"https://www.youtube.com/shorts/{V}", "sub_url": f"youtu.be/{V}"})
         fn, args = self.launched[0]
-        self.assertIs(fn, music.studio_worker)
+        self.assertIs(fn, music.duet_worker)
         self.assertEqual(args[1:3], (STANDARD, STANDARD))
 
     def test_too_long_video_explains_why(self):

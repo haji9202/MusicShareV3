@@ -10,7 +10,7 @@ import vocal_tools as vt
 
 ROOT = Path(__file__).resolve().parent.parent
 MAIN, SUB = "https://youtu.be/MainSong001", "https://youtu.be/CoverSong01"
-EXPECTED = {"duet": "mix", "onebacking": "one_backing", "vocalswap": "swap", "studio": "studio"}
+EXPECTED = {"duet": "mix", "onebacking": "one_backing", "vocalswap": "swap"}
 
 
 def client_at(ip):
@@ -36,12 +36,10 @@ class MethodBadgeTest(unittest.TestCase):
               "pitch_shift": 0, "align": {}}
         vocal = {"duration": 200.0, "same_song": True, "vocal_shift": 0, "main_key": "C major",
                  "sub_key": "C major", "backing_key": "C major", "vocal_key": "C major"}
-        studio = {"stems": {}, "pitch_shift": 0, "align": {}, "n_phrases": 3, "duration": 200.0}
         for p in (patch.object(music, "run_async", lambda fn, *a: fn(*a)),
                   patch.object(music, "download_track", self.download),
                   patch.object(music, "remove_files_later"),
                   patch("duet.plan_lr_duet", lambda *a, **k: dict(lr)),
-                  patch("duet_studio.build_studio", lambda *a, **k: dict(studio)),
                   patch.object(vt, "separate_song", self.separate),
                   patch.object(vt, "plan_vocal_swap", lambda *a, **k: dict(vocal)),
                   patch.object(vt, "plan_one_backing", lambda *a, **k: dict(vocal))):
@@ -95,7 +93,7 @@ class MethodBadgeTest(unittest.TestCase):
         def check():
             meta = self.state()["track_meta"]
             self.assertEqual({n: m["method"] for n, m in meta.items() if m["method"]}, made)
-            self.assertEqual(len(meta), 6)
+            self.assertEqual(len(meta), 5)
         # 믹스 작업은 방 잠금 안에서 예약되므로 여기서는 예약만 하고 잠금 밖에서 돌린다
         with patch.object(music, "automix_make_next_track", render), patch.object(music, "run_async"):
             def queue(room):
@@ -105,9 +103,9 @@ class MethodBadgeTest(unittest.TestCase):
             music.process_mix_queue(self.code)
             self.assertTrue(any(n.endswith("_auto.mp3") for n in self.state()["playlist"]))
             check()
-            for _ in range(5):                                   # 첫 곡을 끝으로, 나머지도 한 바퀴
+            for _ in range(4):                                   # 첫 곡을 끝으로, 나머지도 한 바퀴
                 name = self.state()["playlist"][0]
-                r = self.host.post(f"/api/move/{self.code}", json={"path": name, "index": 5})
+                r = self.host.post(f"/api/move/{self.code}", json={"path": name, "index": 4})
                 self.assertEqual(r.status_code, 200)
                 check()
         self.assertFalse(any(n.endswith("_auto.mp3") for n in self.state()["playlist"]))

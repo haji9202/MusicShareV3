@@ -57,7 +57,7 @@ class UiPagesTest(unittest.TestCase):
             self.assertIn("base.css", html)
             self.assertIn('id="i-play"', html, "아이콘 모음")
             self.assertIn('id="toasts"', html)
-        # 호스트만 곡 추가·듀엣 스튜디오
+        # 호스트만 곡 추가·듀엣 만들기
         self.assertIn('id="addForm"', host_html)
         self.assertIn('id="extraPanel"', host_html)
         self.assertNotIn('id="addForm"', guest_html)

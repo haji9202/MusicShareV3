@@ -1,10 +1,12 @@
-// === 듀엣 스튜디오 (추가 기능) ===
-// 서버가 만든 메인/서브(/화음) 트랙을 동시에 재생하면서, 분석 데이터(.duet)와 방 설정에 따라
-// 좌우 위치·볼륨을 실시간으로 바꾼다. 호스트와 게스트가 같은 위치·같은 설정으로 계산하므로
-// 호스트가 설정을 바꾸면 게스트도 똑같이 들린다.
+// === 듀엣 재생 ===
+// 듀엣 곡은 서버가 섞은 파일 없이 소리 줄(원곡 두 개 또는 분리한 보컬·반주) + 설정값(.duet: 키 차이,
+// 시간 대응표, 음량 배율)만 받아 각 브라우저가 실시간으로 섞는다. 호스트와 게스트가 같은 위치·같은
+// 설정으로 계산하므로 호스트가 설정을 바꾸면 게스트도 똑같이 들린다.
+// 키 맞춤·시간 정렬은 Signalsmith Stretch(WASM, MIT) 노드가 브라우저에서 실시간으로 한다.
 //
-// DUET MIX(.duet 의 kind == "lr")는 서버가 섞은 파일 없이 원곡 두 개 + 설정값(키 차이, 시간 대응표,
-// 음량 배율)만 받는다. 키 맞춤·시간 정렬은 Signalsmith Stretch(WASM, MIT) 노드가 브라우저에서 실시간으로 한다.
+// DUET MIX(kind == "lr")의 소절 번갈아·높은 목소리·화음·성량 맞춤·코러스 메꾸기는 보컬 분석이 필요하다.
+// 호스트가 처음 켤 때 서버가 한 번 분석하고, 끝나면 재생 중인 소리는 그대로 둔 채 분석값과 화음 트랙만
+// 더 받아 붙인다 (syncAnalysis).
 //
 // room.js 가 쓰는 함수: Studio.isStudioPath, load, start, stop, tick, onState, hideMeter, setBusy
 // (audioCtx, masterGain, currentBuffer, postRoom, refreshState, toast, ROOM_CODE, ROLE 은 room.js / 템플릿의 전역)
@@ -12,7 +14,7 @@
 const Studio = (() => {
     const DEFAULT = {
         mode: "stereo", pan: 1.0, swap: false, both: false, sweep: 16,
-        other_gain: 0.15, loud: false, chorus: false, harmony_gain: 0.35,
+        other_gain: 0.15, loud: false, chorus: false, harmony: false, harmony_gain: 0.35,
         key: "normal", place: "lr", vshift: 0,
     };
     // Stretch 노드는 자기 지연을 보정하려면 조금 앞서 예약해야 한다 → DUET MIX 는 이만큼 늦게 시작
@@ -21,7 +23,8 @@ const Studio = (() => {
         stereo: "좌우 고정", sweep: "좌우 넘기기",
         alternate: "소절마다 번갈아", follow: "높은 목소리 메인",
     };
-    const STEMS = ["main", "sub", "harmony"];
+    // 보컬 분석이 있어야 되는 설정
+    const needsAnalysis = s => s.mode === "alternate" || s.mode === "follow" || !!(s.loud || s.chorus || s.harmony);
     // 보컬 분리 듀엣 (VOCAL SWAP / 반주 하나로): 스템 이름, 길이 기준 스템, 시간 대응표·키를 따르는 보컬.
     // DUET MIX 와 같은 엔진(원본 스템 + 설정값을 브라우저에서 실시간으로)으로 재생한다
     const LAYER_KINDS = {
@@ -33,6 +36,7 @@ const Studio = (() => {
 
     let settings = { ...DEFAULT };
     let nodes = null;          // { bus, main:{src,gain,pan}, sub:{...}, harmony:{...} }
+    let roomState = null;      // 마지막으로 받은 방 상태
     let lastApply = 0;
     let lastMeter = 0;
     let pendingSend = null;
@@ -53,27 +57,68 @@ const Studio = (() => {
         return await audioCtx.decodeAudioData(await r.arrayBuffer());
     }
 
-    async function load(path) {
+    async function fetchManifest(path) {
         const r = await fetch(`/api/duet_manifest/${ROOM_CODE}?file=${encodeURIComponent(path)}`,
                               { credentials: "include" });
         if (!r.ok) throw new Error(`manifest ${r.status}`);
-        const manifest = await r.json();
+        return await r.json();
+    }
+
+    async function load(path) {
+        const manifest = await fetchManifest(path);
         const buffers = {};
         await Promise.all(Object.entries(manifest.stems).map(async ([k, name]) => {
-            buffers[k] = await fetchBuffer(name);
+            if (k !== "harmony") buffers[k] = await fetchBuffer(name);   // 화음은 켰을 때만 받는다
         }));
-        const layered = LAYER_KINDS[manifest.kind];
-        if (manifest.kind === "lr" || layered) {
-            // 메인(보컬 듀엣은 반주) 타임라인 기준 길이. 서브는 시간 대응표로 메인에 맞춰 재생한다
-            const base = buffers[layered ? layered.base : "main"];
-            const track = { isDuet: true, duration: base.duration, buffers, manifest,
-                            startLead: LR_LEAD };
-            track.stretch = await prepareStretch(audioCtx, track);
-            track.dispose = () => Object.values(track.stretch).forEach(disposeStretch);
-            return track;
+        // 메인(보컬 듀엣은 반주) 타임라인 기준 길이. 서브는 시간 대응표로 메인에 맞춰 재생한다
+        const base = buffers[LAYER_KINDS[manifest.kind]?.base || "main"];
+        const track = { isDuet: true, path, duration: base.duration, buffers, manifest, startLead: LR_LEAD };
+        track.stretch = await prepareStretch(audioCtx, track);
+        track.dispose = () => {
+            track.disposed = true;
+            Object.values(track.stretch).forEach(disposeStretch);
+        };
+        return track;
+    }
+
+    // ---------- DUET MIX 보컬 분석 ----------
+    // 서버 분석이 끝났으면 분석값을, 화음을 켰으면 화음 트랙을 재생 중인 곡에 더한다. 메인·서브 소리는 건드리지 않는다
+    async function syncAnalysis(track) {
+        if (track?.manifest?.kind !== "lr" || track.syncing || performance.now() < (track.retryAt || 0)) return;
+        const fresh = !track.manifest.frames && roomState?.duet_analysis?.[track.path]?.status === "done";
+        if (!fresh && !wantsHarmony(track)) return;
+        track.syncing = true;
+        try {
+            if (fresh) {
+                track.manifest = await fetchManifest(track.path);
+                if (ROLE === "host") toast("보컬 분석이 끝나서 바로 적용했어요", "success");
+            }
+            if (wantsHarmony(track)) await addHarmony(track);
+        } catch (error) {
+            track.retryAt = performance.now() + 5000;
+        } finally {
+            track.syncing = false;
         }
-        const duration = Math.min(...Object.values(buffers).map(b => b.duration));
-        return { isDuet: true, duration, buffers, manifest };
+    }
+
+    function wantsHarmony(track) {
+        return settings.harmony && !!track.manifest.stems.harmony && !track.buffers.harmony;
+    }
+
+    async function addHarmony(track) {
+        const buffer = await fetchBuffer(track.manifest.stems.harmony);
+        const st = needsStretch(track.manifest, "harmony") ? await makeStretch(audioCtx, buffer) : null;
+        if (track.disposed) {
+            if (st) disposeStretch(st);
+            return;
+        }
+        track.buffers.harmony = buffer;
+        if (st) track.stretch.harmony = st;
+        const n = nodes;
+        if (n?.track !== track) return;
+        addSide(audioCtx, n, "harmony", 0);         // 0 에서 시작해 다음 tick 부터 화음 음량까지 올라간다
+        const when = Math.max(audioCtx.currentTime + LR_LEAD, n.when);
+        launchSide(audioCtx, n, "harmony", when, n.offset + (when - n.when));
     }
 
     // ---------- DUET MIX (브라우저 믹스) ----------
@@ -91,6 +136,9 @@ const Studio = (() => {
         return Math.abs((s1 - s0) / (t1 - t0) - 1) < 1e-4;
     }
 
+    // 화음은 메인 원곡의 키·시각으로 만들어져 있어서 메인과 똑같이 재생하면 어긋나지 않는다
+    const keySide = k => k === "harmony" ? "main" : k;
+
     function lrSemitones(man, k, s = settings) {
         return s.key !== "off" && man.lower === k ? man.pitch_shift : 0;
     }
@@ -99,12 +147,13 @@ const Studio = (() => {
     function needsStretch(man, k) {
         const L = LAYER_KINDS[man.kind];
         if (L) return k === L.warped && (!!man.vocal_shift || !isPlainShift(man.time_map));
-        return (man.lower === k && man.pitch_shift > 0) || (k === "sub" && !isPlainShift(man.time_map));
+        return (man.lower === keySide(k) && man.pitch_shift > 0) || (k === "sub" && !isPlainShift(man.time_map));
     }
 
     // 이 듀엣의 스템(소리 줄) 이름들
-    function sideKeys(man) {
-        return LAYER_KINDS[man.kind]?.stems || ["main", "sub"];
+    function sideKeys(track) {
+        return LAYER_KINDS[track.manifest.kind]?.stems
+            || ["main", "sub", "harmony"].filter(k => track.buffers[k]);
     }
 
     // VOCAL SWAP 보컬 위치: 자동 제안 + 호스트 슬라이더(박 단위, + 면 보컬이 늦게 나옴)
@@ -115,7 +164,7 @@ const Studio = (() => {
     // 스템 하나를 어떻게 재생할지: 시간 대응표(없으면 메인 시각 그대로)와 반음
     function sidePlan(man, k, s = settings) {
         const L = LAYER_KINDS[man.kind];
-        if (!L) return { knots: k === "sub" ? man.time_map : null, semis: lrSemitones(man, k, s) };
+        if (!L) return { knots: k === "sub" ? man.time_map : null, semis: lrSemitones(man, keySide(k), s) };
         if (k !== L.warped) return { knots: null, semis: 0 };       // 반주·메인 곡은 손대지 않는다
         const sh = layerShift(man, s);
         return { knots: sh ? man.time_map.map(([t, v]) => [t, v + sh]) : man.time_map,
@@ -127,14 +176,16 @@ const Studio = (() => {
         return man.kind === "swap" ? `${s.key}|${s.vshift || 0}` : s.key;
     }
 
+    async function makeStretch(ctx, buf) {
+        const st = await SignalsmithStretch(ctx);
+        await st.addBuffers([buf.getChannelData(0), buf.getChannelData(buf.numberOfChannels > 1 ? 1 : 0)]);
+        return st;
+    }
+
     async function prepareStretch(ctx, track) {
         const out = {};
-        for (const k of sideKeys(track.manifest)) {
-            if (!needsStretch(track.manifest, k)) continue;
-            const buf = track.buffers[k];
-            const st = await SignalsmithStretch(ctx);
-            await st.addBuffers([buf.getChannelData(0), buf.getChannelData(buf.numberOfChannels > 1 ? 1 : 0)]);
-            out[k] = st;
+        for (const k of sideKeys(track)) {
+            if (needsStretch(track.manifest, k)) out[k] = await makeStretch(ctx, track.buffers[k]);
         }
         return out;
     }
@@ -179,41 +230,40 @@ const Studio = (() => {
     // 메인/서브 소리를 when 부터 offset 위치로 (다시) 예약. 이미 재생 중이면 when 에 이어서 바뀐다.
     // 반환: Stretch 노드 예약이 모두 처리되면 끝나는 Promise
     function launchLr(ctx, n, when, offset) {
-        const done = [];
-        const track = n.track, man = track.manifest;
         n.when = when;
         n.offset = offset;
-        n.key = launchSig(man);
-        for (const k of sideKeys(man)) {
-            const side = n[k];
-            const { knots, semis } = sidePlan(man, k);
-            const st = n.stretch[k];
-            const useSt = st && (semis || (knots && !isPlainShift(knots)));
-            if (side.src) {
-                side.src.onended = null;
-                try { side.src.stop(when); } catch (e) {}
-                side.src = null;
-            }
-            if (side.st && !useSt) {
-                sched(side.st, { output: when, active: false });
-                side.st = null;
-            }
-            if (useSt) {
-                st.connect(side.gain);
-                side.st = st;
-                done.push(...scheduleStretch(st, knots, when, offset, semis, settings.key === "formant"));
-                continue;
-            }
-            const buf = track.buffers[k];
-            const src = ctx.createBufferSource();
-            src.buffer = buf;
-            src.connect(side.gain);
-            let input = knots ? mapTime(knots, offset) : offset, w = when;
-            if (input < 0) { w = when - input; input = 0; }
-            if (input < buf.duration) src.start(w, input);
-            side.src = src;
+        n.key = launchSig(n.track.manifest);
+        return Promise.all(n.layers.flatMap(k => launchSide(ctx, n, k, when, offset)));
+    }
+
+    function launchSide(ctx, n, k, when, offset) {
+        const side = n[k];
+        const { knots, semis } = sidePlan(n.track.manifest, k);
+        const st = n.stretch[k];
+        const useSt = st && (semis || (knots && !isPlainShift(knots)));
+        if (side.src) {
+            side.src.onended = null;
+            try { side.src.stop(when); } catch (e) {}
+            side.src = null;
         }
-        return Promise.all(done);
+        if (side.st && !useSt) {
+            sched(side.st, { output: when, active: false });
+            side.st = null;
+        }
+        if (useSt) {
+            st.connect(side.gain);
+            side.st = st;
+            return scheduleStretch(st, knots, when, offset, semis, settings.key === "formant");
+        }
+        const buf = n.track.buffers[k];
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.connect(side.gain);
+        let input = knots ? mapTime(knots, offset) : offset, w = when;
+        if (input < 0) { w = when - input; input = 0; }
+        if (input < buf.duration) src.start(w, input);
+        side.src = src;
+        return [];
     }
 
     function makeBus(ctx, dest) {
@@ -228,19 +278,25 @@ const Studio = (() => {
         return bus;
     }
 
+    function addSide(ctx, n, k, level = 1) {
+        const gain = ctx.createGain();
+        const pan = ctx.createStereoPanner();
+        gain.gain.value = level;
+        gain.connect(pan);
+        pan.connect(n.bus);
+        n[k] = { gain, pan, base: n.track.manifest.gain?.[k] ?? 1 };
+        n.layers.push(k);
+    }
+
     function lrNodes(ctx, bus, track, stretch) {
-        const n = { bus, track, stretch, lr: true, layers: sideKeys(track.manifest) };
-        for (const k of n.layers) {
-            const gain = ctx.createGain();
-            const pan = ctx.createStereoPanner();
-            gain.connect(pan);
-            pan.connect(bus);
-            n[k] = { gain, pan, base: track.manifest.gain?.[k] ?? 1 };
-        }
+        const n = { bus, track, stretch, layers: [] };
+        for (const k of sideKeys(track)) addSide(ctx, n, k);
         return n;
     }
 
-    function startLr(track, when, offset) {
+    // 모든 소리 줄을 같은 시각(when)·같은 위치(offset)에서 시작. onended 는 돌려준 시계에 room.js 가 붙인다.
+    function start(track, when, offset) {
+        stop();
         const bus = makeBus(audioCtx, masterGain);
         const n = lrNodes(audioCtx, bus, track, track.stretch);
         // 곡 끝을 알리는 소리 없는 시계 (room.js 가 onended 를 붙인다)
@@ -260,14 +316,15 @@ const Studio = (() => {
     // 키 맞춤 설정이 바뀌면 지금 위치에서 끊김 없이 다시 예약
     function relaunchLr() {
         const n = nodes;
-        if (!n || !n.lr || n.key === launchSig(n.track.manifest)) return;
+        if (!n || n.key === launchSig(n.track.manifest)) return;
         const when = audioCtx.currentTime + LR_LEAD;
         launchLr(audioCtx, n, when, n.offset + (when - n.when));
     }
 
     // 지금 설정 그대로 곡 전체를 WAV 로 (오프라인 렌더, 4분 곡 몇 초)
     async function exportLr(track) {
-        const sr = track.buffers[sideKeys(track.manifest)[0]].sampleRate;
+        if (wantsHarmony(track)) await addHarmony(track);
+        const sr = track.buffers[sideKeys(track)[0]].sampleRate;
         const lead = 0.5;
         const ctx = new OfflineAudioContext({ numberOfChannels: 2, sampleRate: sr,
                                               length: Math.ceil((track.duration + lead) * sr) });
@@ -277,6 +334,7 @@ const Studio = (() => {
         // 좌우 넘기기 등 시간에 따라 바뀌는 믹스는 0.05초 간격으로 그대로 옮긴다
         for (let t = 0; t < track.duration; t += 0.05) {
             for (const [k, g, p] of mixSides(computeMix(track, t))) {
+                if (!n[k]) continue;
                 n[k].gain.gain.setValueAtTime(g * n[k].base, lead + t);
                 n[k].pan.pan.setValueAtTime(p, lead + t);
             }
@@ -314,9 +372,8 @@ const Studio = (() => {
         const n = nodes;
         nodes = null;
         const now = audioCtx.currentTime;
-        for (const k of n.layers || STEMS) {
+        for (const k of n.layers) {
             const side = n[k];
-            if (!side) continue;
             if (side.src) {
                 side.src.onended = null;
                 try { side.src.stop(); } catch (e) {}
@@ -326,38 +383,9 @@ const Studio = (() => {
                 try { side.st.disconnect(); } catch (e) {}
             }
         }
-        if (n.clock) {
-            n.clock.onended = null;
-            try { n.clock.stop(); } catch (e) {}
-        }
+        n.clock.onended = null;
+        try { n.clock.stop(); } catch (e) {}
         setTimeout(() => { try { n.bus.disconnect(); } catch (e) {} }, 200);
-    }
-
-    // 모든 스템을 같은 시각(when)·같은 위치(offset)에서 시작. onended 는 메인 소스에 room.js 가 붙인다.
-    function start(track, when, offset) {
-        stop();
-        if (track.manifest.kind === "lr" || LAYER_KINDS[track.manifest.kind]) return startLr(track, when, offset);
-        const bus = makeBus(audioCtx, masterGain);
-
-        const n = { bus };
-        for (const k of STEMS) {
-            const buf = track.buffers[k];
-            if (!buf) continue;
-            const src = audioCtx.createBufferSource();
-            src.buffer = buf;
-            const gain = audioCtx.createGain();
-            const pan = audioCtx.createStereoPanner();
-            src.connect(gain);
-            gain.connect(pan);
-            pan.connect(bus);
-            n[k] = { src, gain, pan };
-        }
-        nodes = n;
-        applyMix(computeMix(track, offset), true);
-        for (const k of STEMS) {
-            if (n[k]) n[k].src.start(when, Math.min(offset, n[k].src.buffer.duration));
-        }
-        return n.main.src;
     }
 
     // ---------- 믹스 계산 (호스트/게스트 동일) ----------
@@ -380,7 +408,7 @@ const Studio = (() => {
     function computeMix(track, t) {
         const s = settings;
         const man = track.manifest;
-        const f = man.frames;            // DUET MIX 에는 보컬 분석 데이터가 없다
+        const f = man.frames;            // DUET MIX 는 보컬을 분석한 뒤에만 있다
         const i = f ? frameIndex(man, t) : 0;
         const P = s.pan;
         const sideMain = s.swap ? 1 : -1;      // 기본: 메인 왼쪽(-1), 서브 오른쪽(+1)
@@ -400,7 +428,7 @@ const Studio = (() => {
             active = phraseIndex(man, t) % 2 === 0 ? "main" : "sub";
         } else if (s.mode === "follow" && f) {
             // 1-3 높게 부르는 쪽을 자동으로 메인
-            active = f.high[i] ? "sub" : "main";
+            active = (s.key === "off" ? f.high_off : f.high)[i] ? "sub" : "main";
         }
 
         if (active) {
@@ -440,7 +468,7 @@ const Studio = (() => {
             gS *= Math.SQRT1_2;
         }
 
-        const gH = track.buffers.harmony ? s.harmony_gain : 0;
+        const gH = s.harmony ? s.harmony_gain : 0;
         return { gM, gS, gH, pM, pS, active, note };
     }
 
@@ -473,7 +501,7 @@ const Studio = (() => {
     // 스템별 [이름, 음량, 위치]
     function mixSides(m) {
         if (m.layers) return Object.entries(m.layers).map(([k, v]) => [k, v.g, v.p]);
-        return [["main", m.gM, m.pM], ["sub", m.gS, m.pS]];
+        return [["main", m.gM, m.pM], ["sub", m.gS, m.pS], ["harmony", m.gH, 0]];
     }
 
     function setParam(param, v, tc, immediate) {
@@ -495,10 +523,6 @@ const Studio = (() => {
             if (!side) continue;
             setParam(side.gain.gain, g * (side.base ?? 1), 0.12, immediate);
             setParam(side.pan.pan, p, panTc, immediate);
-        }
-        if (nodes.harmony) {
-            setParam(nodes.harmony.gain.gain, m.gH, 0.2, immediate);
-            setParam(nodes.harmony.pan.pan, 0, 0.2, immediate);
         }
     }
 
@@ -595,15 +619,16 @@ const Studio = (() => {
                 ? [`양쪽 귀에 메인 ${pct(m.gM)} + 서브 ${pct(m.gS)}`]
                 : [`메인 ${sideName(m.pM)} ${pct(m.gM)}`, `서브 ${sideName(m.pS)} ${pct(m.gS)}`];
         }
-        if (track.buffers.harmony) parts.push(`화음 ${pct(m.gH)}`);
+        if (track.buffers.harmony && settings.harmony) parts.push(`화음 ${pct(m.gH)}`);
         if (man.kind !== "swap" && !man.frames && (settings.mode === "alternate" || settings.mode === "follow")) {
-            parts.push("이 모드는 스튜디오 듀엣 전용이라 좌우 고정으로 재생해요");
+            parts.push(L ? "이 모드는 DUET MIX 전용이라 좌우 고정으로 재생해요"
+                         : "아직 보컬 분석 전이라 좌우 고정으로 재생해요");
         }
         if (m.note) parts.push(m.note);
         meterParts.text.textContent = parts.join(" · ");
         meterEl.hidden = false;
         // 플레이어 듀엣 버튼·탭에 불을 켜고, 이 듀엣 종류에 맞는 조작만 남긴다 (room.css)
-        const kind = man.kind === "lr" ? "mix" : L ? L.body : "studio";
+        const kind = L ? L.body : "mix";
         if (document.body.dataset.duet !== kind) {
             document.body.dataset.duet = kind;
         }
@@ -628,15 +653,18 @@ const Studio = (() => {
 
     // ---------- 설정 (서버 상태) ----------
     function onState(s) {
+        roomState = s;
         if (s.studio) {
             // 호스트가 방금 바꾼 값은 서버 반영 전까지 로컬 값을 유지
             if (!pendingSend && !sending) settings = { ...DEFAULT, ...s.studio };
             syncControls();
             relaunchLr();
         }
+        syncAnalysis(currentBuffer);
+        renderAnalysis();
     }
 
-    // ---------- 호스트 UI (듀엣 스튜디오 서랍) ----------
+    // ---------- 호스트 UI ('듀엣' 탭) ----------
     const $ = id => document.getElementById(id);
 
     // 라디오 버튼 묶음(.seg)을 값 하나처럼 다룬다
@@ -657,14 +685,14 @@ const Studio = (() => {
     const ui = {
         panel: $("extraPanel"),
         mode: radios("studioMode"), duetKey: radios("duetKey"),
-        same: radios("studioSame"), key: radios("studioKey"),
         swap: $("studioSwap"), both: $("studioBoth"),
         pan: $("studioPan"), panVal: $("studioPanVal"),
         sweep: $("studioSweep"), sweepVal: $("studioSweepVal"),
         other: $("studioOther"), otherVal: $("studioOtherVal"),
         harm: $("studioHarm"), harmVal: $("studioHarmVal"),
         loud: $("studioLoud"), chorus: $("studioChorus"),
-        create: $("studioBtn"), duetBtn: $("duetBtn"), harmony: $("studioHarmony"),
+        harmony: $("studioHarmony"), duetBtn: $("duetBtn"),
+        analysis: $("duetAnalysis"), analysisText: $("duetAnalysisText"), analysisBtn: $("duetAnalysisBtn"),
         vswapBtn: $("vswapBtn"), obBtn: $("obBtn"),
         place: radios("studioPlace"), vshift: $("studioVshift"), vshiftVal: $("studioVshiftVal"),
         status: $("duetStatus"), exportBtn: $("duetExportBtn"),
@@ -687,6 +715,7 @@ const Studio = (() => {
         ui.harmVal.textContent = pct(settings.harmony_gain);
         ui.loud.checked = !!settings.loud;
         ui.chorus.checked = !!settings.chorus;
+        ui.harmony.checked = !!settings.harmony;
         ui.swap.setAttribute("aria-pressed", String(!!settings.swap));
         ui.both.setAttribute("aria-pressed", String(!!settings.both));
         ui.place?.set(settings.place);
@@ -709,10 +738,52 @@ const Studio = (() => {
         }
     }
 
+    // 지금 곡이 DUET MIX 면 그 곡의 분석 상태 { path, status(없으면 분석 전), message }, 아니면 null
+    function analysisState() {
+        const path = roomState?.current_file;
+        if (roomState?.track_meta?.[path]?.method !== "mix") return null;
+        return { path, ...roomState.duet_analysis?.[path] };
+    }
+
+    function renderAnalysis() {
+        if (!ui.analysis) return;
+        const a = analysisState(), status = a?.status;
+        let text = "‘보컬 분석’이 붙은 기능은 곡마다 처음 켤 때 한 번 분석해요 (1분 안팎). 그동안 음악은 계속 나와요.";
+        let button = "";
+        if (status === "running") text = `보컬 분석 중 · ${a.message}. 음악은 계속 나오고, 끝나면 바로 적용돼요.`;
+        else if (status === "done") text = "보컬 분석 완료. 이 곡에서는 모든 기능이 바로 켜져요.";
+        else if (status === "failed") {
+            text = `보컬을 분석하지 못해서 좌우 고정으로 계속 재생해요 (${a.message})`;
+            button = "다시 분석하기";
+        } else if (a && needsAnalysis(settings)) {
+            text = "이 곡은 아직 보컬 분석 전이라 켜 둔 기능이 적용되지 않았어요 (1분 안팎).";
+            button = "보컬 분석하기";
+        }
+        ui.analysis.dataset.status = status || "";
+        if (ui.analysisText.textContent !== text) ui.analysisText.textContent = text;
+        ui.analysisBtn.hidden = !button;
+        if (button) ui.analysisBtn.textContent = button;
+    }
+
+    async function requestAnalysis() {
+        const a = analysisState();
+        if (!a || a.status === "running" || a.status === "done") return;
+        try {
+            await postRoom("duet_analyze", { path: a.path });
+            await refreshState();
+        } catch (error) {
+            toast(`보컬 분석을 시작하지 못했어요: ${error.message}`, "error");
+        }
+    }
+
+    // 이번에 켠 설정이 보컬 분석이 필요한 것이면 분석도 시작한다
     function sendSettings(partial) {
         settings = { ...settings, ...partial };      // 호스트는 바로 반영
         syncControls();
         relaunchLr();
+        if (needsAnalysis(partial)) requestAnalysis();
+        syncAnalysis(currentBuffer);
+        renderAnalysis();
         if (pendingSend) clearTimeout(pendingSend);
         settingsVersion++;
         pendingSend = setTimeout(flushSettings, 120);
@@ -733,6 +804,8 @@ const Studio = (() => {
         ui.harm.oninput = () => sendSettings({ harmony_gain: Number(ui.harm.value) });
         ui.loud.onchange = () => sendSettings({ loud: ui.loud.checked });
         ui.chorus.onchange = () => sendSettings({ chorus: ui.chorus.checked });
+        ui.harmony.onchange = () => sendSettings({ harmony: ui.harmony.checked });
+        ui.analysisBtn.onclick = requestAnalysis;
         ui.place?.onChange(() => sendSettings({ place: ui.place.value }));
         if (ui.vshift) ui.vshift.oninput = () => sendSettings({ vshift: Number(ui.vshift.value) });
 
@@ -752,7 +825,7 @@ const Studio = (() => {
             ui.duetBtn.click();
         });
 
-        async function createDuet(endpoint, options) {
+        async function createDuet(endpoint) {
             const mainUrl = ui.mainUrl.value.trim();
             const subUrl = ui.subUrl.value.trim();
             const missing = !mainUrl ? ui.mainUrl : !subUrl ? ui.subUrl : null;
@@ -765,7 +838,7 @@ const Studio = (() => {
             setBusy(true);
             setStatus("요청하는 중…");
             try {
-                await postRoom(endpoint, {main_url: mainUrl, sub_url: subUrl, ...options});
+                await postRoom(endpoint, {main_url: mainUrl, sub_url: subUrl});
                 // 진행 상황은 아래 상태 줄과 재생목록(만드는 중 줄)에 나온다
                 ui.mainUrl.value = ui.subUrl.value = "";
                 toast("듀엣 곡을 만들기 시작했어요. 다 되면 재생목록에 들어가요");
@@ -775,12 +848,9 @@ const Studio = (() => {
                 setBusy(false);
             }
         }
-        ui.create.onclick = () => createDuet("studio", {
-            same_song: ui.same.value === "1", key_match: ui.key.value, harmony: ui.harmony.checked,
-        });
-        ui.duetBtn.onclick = () => createDuet("duet", {});
-        if (ui.vswapBtn) ui.vswapBtn.onclick = () => createDuet("vocalswap", {});
-        if (ui.obBtn) ui.obBtn.onclick = () => createDuet("onebacking", {});
+        ui.duetBtn.onclick = () => createDuet("duet");
+        if (ui.vswapBtn) ui.vswapBtn.onclick = () => createDuet("vocalswap");
+        if (ui.obBtn) ui.obBtn.onclick = () => createDuet("onebacking");
 
         // 만드는 방식 묶음: 누르면 펼치고, 마우스가 벗어나면(잠깐 머뭇거려도 되게 조금 기다렸다가)·
         // 바깥을 누르면·다시 누르면·Esc·Tab 으로 벗어나면 접는다
@@ -815,9 +885,8 @@ const Studio = (() => {
 
         ui.exportBtn.onclick = async () => {
             const track = currentBuffer;
-            const kind = track?.manifest?.kind;
-            if (kind !== "lr" && !LAYER_KINDS[kind]) {
-                toast("지금 재생 중인 곡이 DUET MIX · VOCAL SWAP · 반주 하나로 일 때 저장할 수 있어요");
+            if (!track?.isDuet) {
+                toast("듀엣 곡을 재생 중일 때 저장할 수 있어요");
                 return;
             }
             ui.exportBtn.disabled = true;
@@ -846,7 +915,6 @@ const Studio = (() => {
     }
 
     function setBusy(busy) {
-        if (ui.create) ui.create.disabled = busy;
         if (ui.duetBtn) ui.duetBtn.disabled = busy;
         if (ui.vswapBtn) ui.vswapBtn.disabled = busy;
         if (ui.obBtn) ui.obBtn.disabled = busy;

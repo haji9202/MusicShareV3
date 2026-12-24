@@ -549,7 +549,7 @@ let knownTracks = null;
 
 function duetRunning(state) {
     const s = state?.duet_status;
-    return !!s && !/^((스튜디오|VOCAL SWAP|ONE BACKING) )?(완료|실패|취소)/.test(s);
+    return !!s && !/^((VOCAL SWAP|ONE BACKING) )?(완료|실패|취소)/.test(s);
 }
 
 // 곡을 받는 작업 수 (오토믹스·듀엣 작업도 서버의 loading_count 에 들어 있어서 뺀다)
@@ -559,7 +559,7 @@ function downloadCount(state) {
 }
 
 // 듀엣 곡을 만든 방식 스티커 (이름은 '만드는 방식' 화면과 같게). 일반 곡은 빈 문자열
-const METHOD_NAMES = {mix: "DUET MIX", one_backing: "반주 하나로", swap: "VOCAL SWAP", studio: "스튜디오 듀엣"};
+const METHOD_NAMES = {mix: "DUET MIX", one_backing: "반주 하나로", swap: "VOCAL SWAP"};
 function methodBadge(meta) {
     const name = METHOD_NAMES[meta?.method];
     return name ? `<span class="track-badge method-${meta.method}" title="만든 방식: ${name}">${name}</span>` : "";

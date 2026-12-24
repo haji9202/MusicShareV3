@@ -769,7 +769,6 @@ body:not([data-side="people"]) .people-side { display: none !important; }
 .track-badge.method-mix { background: color-mix(in srgb, var(--info) 18%, transparent); color: var(--info); }
 .track-badge.method-one_backing { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
 .track-badge.method-swap { background: rgb(255 158 203 / 0.18); color: #ff9ecb; }
-.track-badge.method-studio { background: rgb(196 167 255 / 0.18); color: #c4a7ff; }
 .method-slot { display: inline-flex; flex: none; letter-spacing: normal; }
 .method-slot:empty { display: none; }
 .track-time { flex: none; color: var(--text-3); font-size: 13px; font-variant-numeric: tabular-nums; }
@@ -946,19 +945,49 @@ body.is-dragging { cursor: grabbing; user-select: none; -webkit-user-select: non
 .live-badge .eq { height: 10px; }
 body[data-duet] .live-badge { display: inline-flex; }
 body[data-duet] .live-idle { display: none; }
-/* 지금 나오는 듀엣 종류(DUET MIX / 스튜디오)에 맞는 조작만 */
-body[data-duet="mix"] .studio-only { display: none !important; }
-body[data-duet="studio"] .mix-only { display: none !important; }
+/* 지금 나오는 듀엣 종류에 맞는 조작만 */
 .duet-export { display: none; }
 body[data-duet="mix"] .duet-export { display: inline-flex; }
-/* 보컬 분리 듀엣: 스튜디오 전용은 숨기고, 반주 하나로는 목소리 위치, VOCAL SWAP 은 보컬 위치만 */
-body[data-duet="onebacking"] .studio-only,
-body[data-duet="swap"] .studio-only,
+/* 보컬 분리 듀엣: DUET MIX 전용(보컬 분석)은 숨기고, 반주 하나로는 목소리 위치, VOCAL SWAP 은 보컬 위치만 */
+body[data-duet="onebacking"] .analysis-only,
+body[data-duet="swap"] .analysis-only,
 body[data-duet="swap"] .voices-only { display: none !important; }
 body[data-duet]:not([data-duet="onebacking"]) .ob-only,
 body[data-duet]:not([data-duet="swap"]) .swap-only { display: none !important; }
 body[data-duet="onebacking"] .duet-export,
 body[data-duet="swap"] .duet-export { display: inline-flex; }
+
+/* DUET MIX 보컬 분석: 안내 · 진행 · 실패와 다시 시도 */
+.duet-analysis {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: -6px;
+    color: var(--text-2);
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+.duet-analysis p { flex: 1; min-width: 0; }
+.duet-analysis .btn { flex: none; }
+.duet-analysis[data-status="failed"] p { color: var(--warn); }
+.duet-analysis[data-status="running"]::before {
+    content: "";
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border: 2px solid var(--line-strong);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.9s linear infinite;
+}
+.need-tag {
+    margin-left: 4px;
+    color: var(--text-3);
+    font-size: 11px;
+    font-style: normal;
+    font-weight: 600;
+    white-space: nowrap;
+}
 
 /* 듀엣 재생 중: 좌우 위치 표시 */
 .studio-meter {
