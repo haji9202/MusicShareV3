@@ -102,8 +102,32 @@ def track_rejection(info):
     return None
 
 
-def download_track(url, directory, name, *, artwork=True, attempts=1):
+def _progress_hooks(progress):
+    """yt-dlp 훅 → progress(phase, percent). phase: "download"(percent 0~99 또는 모름 None)·"convert"(None).
+    받기가 끝나도 MP3 변환이 남아 있으므로 100% 대신 99% 까지만 보내고 이어서 "convert" 를 보낸다."""
+    def on_download(d):
+        if d.get("status") == "finished":
+            progress("convert", None)
+        elif d.get("status") == "downloading":
+            total = d.get("total_bytes") or d.get("total_bytes_estimate")
+            done = d.get("downloaded_bytes")
+            ratio = None
+            if total and done is not None:
+                ratio = done / total
+            elif d.get("fragment_count") and d.get("fragment_index") is not None:
+                ratio = d["fragment_index"] / d["fragment_count"]
+            progress("download", None if ratio is None else max(0, min(99, int(ratio * 100))))
+
+    def on_postprocess(d):
+        if d.get("status") == "started":
+            progress("convert", None)
+
+    return {"progress_hooks": [on_download], "postprocessor_hooks": [on_postprocess]}
+
+
+def download_track(url, directory, name, *, artwork=True, attempts=1, progress=None):
     """Download one MP3 and return its path and display metadata.
+    progress(phase, percent) 를 주면 받는 동안 진행을 알려 준다 (_progress_hooks).
     Raises TrackRejected for videos that are too long or live (checked before downloading),
     TrackFailed (with a message for the user) when YouTube does not let us download."""
     os.makedirs(directory, exist_ok=True)
@@ -131,6 +155,8 @@ def download_track(url, directory, name, *, artwork=True, attempts=1):
             "preferredquality": "192",
         }],
     )
+    if progress:
+        ydl_opts.update(_progress_hooks(progress))
     if _ffmpeg_dir():
         ydl_opts["ffmpeg_location"] = _ffmpeg_dir()
     with YoutubeDL(ydl_opts) as ydl:

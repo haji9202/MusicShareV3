@@ -641,7 +641,7 @@ def plan_lr_duet(main_path, sub_path, *, progress=None):
         else:
             grid, off = smooth_time_map(tm, ts)
             knots = _time_knots(grid, grid + off)
-            align.update(align_mode="piecewise")
+            align.update(align_mode="piecewise", path_slope=round(path_consistency(tm, ts)[1], 5))
 
     main_is_lower = k <= 6
     shift = (k if main_is_lower else 12 - k) % 12
@@ -660,3 +660,26 @@ def plan_lr_duet(main_path, sub_path, *, progress=None):
         "gain": {"main": round(target / rm, 4), "sub": round(target / rs, 4)},
         "align": align,
     }
+
+
+############################################################
+# 만들기 전 주의: 두 곡이 듀엣으로 잘 안 맞을 이유 (호스트에게 '그래도 하시겠습니까?' 를 묻는다)
+############################################################
+
+DURATION_GAP_SEC = 30     # 두 곡 길이 차이가 이 이상이면 주의
+TEMPO_GAP = 0.04          # 빠르기를 4% 넘게 바꿔야 박이 맞으면 주의 (사용자가 안 맞는다고 준 두 곡이 5.0~5.3%)
+
+
+def duet_warnings(align, main_duration, sub_duration):
+    """plan_lr_duet 의 align 과 곡 길이(초)로 주의할 이유 목록을 만든다. 모르는 항목은 묻지 않는다.
+    가사는 직접 읽을 수 없어서 '같은 노래' 판별(looks_like_same_song)로 대신한다.
+    빠르기는 다른 노래면 박자 추정(두 배/절반 보정 뒤), 같은 노래면 시간 정렬의 기울기."""
+    reasons = []
+    if align.get("auto_different_song"):
+        reasons.append("서로 노래 가사가 달라요")
+    gap = round(abs(align.get("tempo_ratio", align.get("path_slope", 1.0)) - 1), 4)
+    if gap > TEMPO_GAP:
+        reasons.append(f"박자가 안 맞아요 (빠르기 {gap * 100:.0f}% 차이)")
+    if main_duration and sub_duration and abs(main_duration - sub_duration) >= DURATION_GAP_SEC:
+        reasons.append(f"노래 시간이 너무 차이 나요 ({abs(main_duration - sub_duration):.0f}초 차이)")
+    return reasons

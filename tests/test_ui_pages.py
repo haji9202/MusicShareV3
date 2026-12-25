@@ -57,13 +57,26 @@ class UiPagesTest(unittest.TestCase):
             self.assertIn("base.css", html)
             self.assertIn('id="i-play"', html, "아이콘 모음")
             self.assertIn('id="toasts"', html)
-        # 호스트만 곡 추가·듀엣 스튜디오
+        # 호스트만 곡 추가·듀엣 만들기
         self.assertIn('id="addForm"', host_html)
         self.assertIn('id="extraPanel"', host_html)
         self.assertNotIn('id="addForm"', guest_html)
         self.assertNotIn('id="extraPanel"', guest_html)
         self.assertIn('id="syncState"', guest_html)
         self.assertNotIn('id="playPauseBtn"', guest_html)
+
+    def test_make_options_start_closed_and_unfocusable(self):
+        html = self.host.get(f"/room/{self.code}").get_data(as_text=True)
+        self.assertIn('aria-expanded="false" aria-controls="makeOptions"', html)
+        self.assertIn('<div id="makeOptions" class="make-options" inert>', html)   # 접힌 동안 초점·클릭 불가
+
+    def test_host_and_guest_both_get_left_right_volume(self):
+        guest = client("10.0.1.5")
+        guest.post("/join", data={"code": self.code})
+        for who in (self.host, guest):
+            html = who.get(f"/room/{self.code}").get_data(as_text=True)
+            for element in ("volBox", "volumeBar", "earBtn", "earPanel", "earLeft", "earRight"):
+                self.assertIn(f'id="{element}"', html)
 
 
 if __name__ == "__main__":

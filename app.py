@@ -8,13 +8,14 @@ import re
 import json
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 
 from flask import (
     Flask, request, jsonify, send_file, render_template,
     session, redirect, url_for
 )
 
+from flask.sessions import SecureCookieSessionInterface
 from audio_download import (COVER_TYPES, VIDEO_ID, TrackFailed, TrackRejected, download_track,
                             environment_report, list_playlist)
 from automix import automix_make_next_track
@@ -26,6 +27,16 @@ if os.environ.get("MUSICSHARE_TRUST_PROXY") == "1":
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1)
 # 운영 시에는 환경변수로 고정 키를 지정하세요. (미지정 시 재시작마다 세션이 초기화됨)
 app.secret_key = os.environ.get("MUSICSHARE_SECRET_KEY") or os.urandom(32).hex()
+
+
+class PortSessionInterface(SecureCookieSessionInterface):
+    """세션 쿠키 이름에 포트를 붙인다. 쿠키는 포트를 구분하지 않아서, 같은 PC 에 서버를 두 개 띄우면
+    서로의 쿠키를 덮어써 상태 요청마다 새 참가자가 생기고 호스트 권한이 사라진다."""
+    def get_cookie_name(self, app):
+        return f"{super().get_cookie_name(app)}_{request.environ.get('SERVER_PORT', '')}"
+
+
+app.session_interface = PortSessionInterface()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -53,7 +64,7 @@ PAGES = {}            # ip -> {"client": 탭 ID 또는 None(입장 직후 예약
 PLAYLIST_LIMIT = max(1, int(os.environ.get("MUSICSHARE_PLAYLIST_LIMIT", "50")))
 DUET_LOCK = Lock()   # 듀엣 믹스는 GPU를 많이 써서 한 번에 하나씩
 
-# 듀엣 스튜디오(추가 기능) 실시간 믹스 설정 기본값. 호스트가 바꾸면 게스트도 같은 값으로 섞는다.
+# 듀엣 실시간 믹스 설정 기본값. 호스트가 바꾸면 게스트도 같은 값으로 섞는다.
 STUDIO_DEFAULT = {
     "mode": "stereo",      # stereo(좌우 고정) / sweep(좌우 넘기기) / alternate(소절 번갈아) / follow(높은 쪽 메인)
     "pan": 1.0,            # 좌우 벌림 0~1
@@ -63,6 +74,7 @@ STUDIO_DEFAULT = {
     "other_gain": 0.15,    # alternate/follow 에서 쉬는 쪽 볼륨
     "loud": False,         # 성량 맞춤 (2-1)
     "chorus": False,       # 코러스 메꾸기 (2-2)
+    "harmony": False,      # 화음 트랙 켜기
     "harmony_gain": 0.35,  # 화음 트랙 볼륨 (3-3)
     "key": "normal",       # DUET MIX 키 맞춤: normal(키 맞춤) / formant(목소리 톤 유지) / off(원키)
     "place": "lr",         # ONE BACKING 목소리 배치: lr(메인 보컬 왼쪽·서브 보컬 오른쪽, 반주 가운데) / center
@@ -298,6 +310,7 @@ def create_room(host_ip=None):
             "loading_count": 0,
             "pending": [],                     # 플레이리스트에서 받을 차례를 기다리는 곡 (제목·ID 만)
             "pending_worker": False,
+            "downloads": [],                   # 링크 하나로 넣은 곡의 받기 진행 {"uid","phase","percent"}
             "playlist_status": None,
             "playlist_note": None,             # 상한·건너뜀 안내 (받는 동안 진행 표시 뒤에 붙음)
             "automix_enabled": False,
@@ -306,7 +319,8 @@ def create_room(host_ip=None):
             "mix_worker_active": False,
             "automix_original": {},            # 오토믹스 B' 경로 -> 원래 B {"path","meta"} (순서가 바뀌면 되돌림)
             "duet_status": None,
-            "stems": {},                       # 스튜디오 듀엣 스템 파일 이름 -> 경로
+            "duet_confirm": None,              # 만들기 전 주의 {"id","label","reasons","seconds"} (호스트가 답할 때까지)
+            "stems": {},                       # 듀엣 스템 파일 이름 -> 경로
             "studio": dict(STUDIO_DEFAULT),
             "members": {},                     # 참가자 (닉네임 · 접속 상태)
             "host_ip": host_ip,
@@ -391,7 +405,7 @@ def resolve_file(room, name):
     for p in room["playlist"]:
         if os.path.basename(p) == name:
             return p
-    # 플레이리스트에 있는 스튜디오 듀엣의 스템 파일
+    # 플레이리스트에 있는 듀엣의 스템 파일
     return room.get("stems", {}).get(name)
 
 
@@ -411,6 +425,7 @@ def client_view(room):
         "playlist": [b(p) for p in room["playlist"]],
         "track_meta": {
             b(p): {"title": m["title"], "artist": m["artist"], "duration": m["duration"],
+                   "method": m.get("method"),      # 듀엣 곡만: 만든 방식 (일반 곡은 None)
                    "thumbnail": url_for("artwork", code=room["code"], name=b(p)) if m["cover"] else ""}
             for p, m in room["track_meta"].items()
         },
@@ -420,7 +435,10 @@ def client_view(room):
         "loading_count": room["loading_count"],
         "mixing": bool(room.get("mix_worker_active")),
         "pending": [{"id": t["uid"], "title": t["title"], "duration": t["duration"],
-                     "downloading": t.get("downloading", False)} for t in room.get("pending", [])],
+                     "downloading": t.get("downloading", False),
+                     "phase": t.get("phase"), "percent": t.get("percent")} for t in room.get("pending", [])],
+        "downloads": [{"id": d["uid"], "phase": d["phase"], "percent": d["percent"]}
+                      for d in room.get("downloads", [])],
         "playlist_status": room.get("playlist_status"),
         "automix_enabled": room["automix_enabled"],
         "mix_map": {
@@ -428,7 +446,10 @@ def client_view(room):
             for k, v in room.get("mix_map", {}).items()
         },
         "duet_status": room.get("duet_status"),
+        "duet_confirm": room.get("duet_confirm"),
         "studio": room.get("studio", STUDIO_DEFAULT),
+        # DUET MIX 보컬 분석: 파일 이름 -> {"status": running·done·failed, "message"}
+        "duet_analysis": {b(p): m["analysis"] for p, m in room["track_meta"].items() if m.get("analysis")},
     }
 
 
@@ -531,11 +552,42 @@ def add_downloaded(room, file_path, metadata):
     return changes
 
 
+def progress_reporter(code, find):
+    """download_track 의 progress 콜백: find(room) 가 돌려준 항목에 phase·percent 를 적는다.
+    값이 바뀔 때만 방 상태를 고친다 (yt-dlp 훅은 조각마다 불린다)."""
+    last = []
+
+    def report(phase, percent):
+        if last == [phase, percent]:
+            return
+        last[:] = [phase, percent]
+
+        def fn(room):
+            item = find(room)
+            if item is not None:
+                item["phase"], item["percent"] = phase, percent
+        mutate_room(code, fn)
+    return report
+
+
+def _drop_download(room, uid):
+    room["downloads"] = [d for d in room.get("downloads", []) if d["uid"] != uid]
+
+
 def load_worker(code, url):
+    uid = uuid.uuid4().hex[:10]
+
+    def register(room):
+        room.setdefault("downloads", []).append({"uid": uid, "phase": "download", "percent": None})
+    mutate_room(code, register)
+    progress = progress_reporter(
+        code, lambda room: next((d for d in room.get("downloads", []) if d["uid"] == uid), None))
     try:
-        file_path, metadata = download_track(url, os.path.join(DATA_DIR, code), f"track_{uuid.uuid4().hex[:8]}")
+        file_path, metadata = download_track(url, os.path.join(DATA_DIR, code), f"track_{uuid.uuid4().hex[:8]}",
+                                             progress=progress)
     except Exception as e:
         print("DOWNLOAD ERROR:", e)
+        mutate_room(code, lambda room: _drop_download(room, uid))
         update_room(code, load_error=str(e) if isinstance(e, (TrackRejected, TrackFailed))
                     else "곡을 가져오지 못했습니다. URL과 영상의 공개 상태를 확인해 주세요.")
         change_loading(code, -1)
@@ -543,6 +595,7 @@ def load_worker(code, url):
 
     def fn(room):
         room["loading_count"] = max(0, room["loading_count"] - 1)
+        _drop_download(room, uid)
         return add_downloaded(room, file_path, metadata)
 
     mutate_room(code, fn)
@@ -707,6 +760,7 @@ def pending_worker(code):
                 return None
             item = room["pending"][0]
             item["downloading"] = True
+            item["phase"], item["percent"] = "download", None
             job.update(item)
             # 남은 곡 수는 목록 머리의 '대기 N곡' 에 (호스트가 빼면 바로 바뀌도록)
             room["playlist_status"] = _with_note(room, "플레이리스트 곡 받는 중")
@@ -717,7 +771,9 @@ def pending_worker(code):
         try:
             file_path, metadata = download_track(
                 f"https://www.youtube.com/watch?v={job['id']}",
-                os.path.join(DATA_DIR, code), f"track_{uuid.uuid4().hex[:8]}")
+                os.path.join(DATA_DIR, code), f"track_{uuid.uuid4().hex[:8]}",
+                progress=progress_reporter(
+                    code, lambda room: next((t for t in room["pending"] if t["uid"] == job["uid"]), None)))
         except Exception as e:
             print("PLAYLIST TRACK ERROR:", job["id"], e)
             file_path = None
@@ -759,10 +815,81 @@ def set_duet_status(code, msg):
     mutate_room(code, fn)
 
 
-def duet_metadata(main, sub, kind, duration):
+CONFIRM_TIMEOUT = 120           # 주의에 답이 없으면 이 시간 뒤 취소 (작업이 계속 멈춰 있지 않게)
+DUET_CONFIRMS = {}              # 방 코드 -> 답을 기다리는 확인 {"id","event","proceed","reason"}
+
+
+class DuetCancelled(Exception):
+    """호스트가 주의를 보고 취소했거나 답이 없었음. superseded 면 새 만들기가 시작돼서 상태 줄을 건드리지 않는다."""
+    def __init__(self, message, superseded=False):
+        super().__init__(message)
+        self.superseded = superseded
+
+
+def cancel_duet_confirm(code, reason="superseded"):
+    with ROOM_LOCK:
+        entry = DUET_CONFIRMS.pop(code, None)
+    if entry:
+        entry.update(proceed=False, reason=reason)
+        entry["event"].set()
+
+
+def confirm_duet(code, label, align, main, sub):
+    """두 곡을 받아 가볍게 분석한(plan_lr_duet) 뒤, 무거운 보컬 분리 전에 주의할 점을 확인한다.
+    이유가 있으면 호스트에게 '그래도 하시겠습니까?' 를 묻고, 같은 작업이 그대로 기다린다
+    (계속이면 받은 곡과 분석 결과로 바로 이어 간다). 취소·무응답·방 종료·새 만들기면 DuetCancelled."""
+    from duet import duet_warnings
+    reasons = duet_warnings(align, main["duration"], sub["duration"])
+    print("DUET CHECK:", label, {**align, "main_sec": main["duration"], "sub_sec": sub["duration"]}, reasons)
+    if not reasons:
+        return
+    entry = {"id": uuid.uuid4().hex[:10], "event": Event(), "proceed": False, "reason": "timeout"}
+    cancel_duet_confirm(code)
+    with ROOM_LOCK:
+        DUET_CONFIRMS[code] = entry
+
+    def ask(room):
+        room["duet_confirm"] = {"id": entry["id"], "label": {"ONE BACKING": "반주 하나로"}.get(label, label), "reasons": reasons, "seconds": CONFIRM_TIMEOUT}
+        room["duet_status"] = f"{label}: 주의 확인 기다리는 중"
+        return {}
+    if mutate_room(code, ask) is None:
+        cancel_duet_confirm(code, "gone")
+    deadline = time.time() + CONFIRM_TIMEOUT
+    while not entry["event"].wait(1.0):
+        with ROOM_LOCK:
+            gone = code not in ROOMS
+        if gone or time.time() >= deadline:
+            entry["reason"] = "gone" if gone else "timeout"
+            break
+    with ROOM_LOCK:
+        if DUET_CONFIRMS.get(code) is entry:
+            del DUET_CONFIRMS[code]
+
+    def clear(room):
+        if (room.get("duet_confirm") or {}).get("id") == entry["id"]:
+            room["duet_confirm"] = None
+    mutate_room(code, clear)
+    if entry["proceed"]:
+        return
+    if entry["reason"] == "superseded":
+        raise DuetCancelled("새로 만들기를 시작해서 취소", superseded=True)
+    raise DuetCancelled("답이 없어서 만들지 않았어요" if entry["reason"] == "timeout" else "만들지 않았어요")
+
+
+def end_cancelled(code, label, error):
+    """취소된 듀엣 작업 마무리: 재생목록에는 아무것도 넣지 않는다."""
+    def fn(room):
+        room["loading_count"] = max(0, room["loading_count"] - 1)
+        if not error.superseded:
+            room["duet_status"] = f"{label}취소: {error}"
+    mutate_room(code, fn)
+
+
+def duet_metadata(main, sub, method, duration):
+    """method: 만든 방식 mix·one_backing·swap (화면의 스티커, 이름은 static/room.js METHOD_NAMES)"""
     artists = dict.fromkeys(a for a in (main["artist"], sub["artist"]) if a)
-    return {"title": f"{main['title']} × {sub['title']}", "artist": " · ".join([kind, *artists]),
-            "duration": duration, "cover": main["cover"]}
+    return {"title": f"{main['title']} × {sub['title']}", "artist": " · ".join(artists),
+            "duration": duration, "cover": main["cover"], "method": method}
 
 
 def duet_worker(code, main_url, sub_url):
@@ -785,6 +912,7 @@ def duet_worker(code, main_url, sub_url):
         set_duet_status(code, "키·시간 분석 중")
         from duet import plan_lr_duet
         plan = plan_lr_duet(main_path, sub_path, progress=lambda m: set_duet_status(code, m))
+        confirm_duet(code, "DUET MIX", plan["align"], main, sub)
         plan["title"] = f"{main['title']} × {sub['title']}"
         plan["stems"] = {"main": os.path.basename(main_path), "sub": os.path.basename(sub_path)}
         manifest_path = os.path.join(room_dir, f"{prefix}.duet")
@@ -805,10 +933,13 @@ def duet_worker(code, main_url, sub_url):
             room["loading_count"] = max(0, room["loading_count"] - 1)
             room["stems"] = {**room.get("stems", {}), **stems}
             room["duet_status"] = f"완료: {key_msg} ({plan['main_key']} / {plan['sub_key']})"
-            meta = duet_metadata(main, sub, "듀엣 믹스", plan["duration"])
+            meta = duet_metadata(main, sub, "mix", plan["duration"])
+            meta["songs"] = (song_key(main_url), song_key(sub_url))   # 나중에 보컬을 분석할 때 쓰는 캐시 이름
             return append_track(room, manifest_path, meta)
         mutate_room(code, fn)
         tmp_files.clear()      # 원곡 두 개가 곧 재생용 파일이라 지우지 않는다
+    except DuetCancelled as e:
+        end_cancelled(code, "", e)
     except Exception as e:
         print("DUET ERROR:", repr(e))
         def fn(room):
@@ -825,65 +956,59 @@ def duet_worker(code, main_url, sub_url):
 
 
 # ============================
-# 듀엣 스튜디오 (추가 기능): 정렬된 두 트랙 + 분석 데이터 → 브라우저에서 실시간 믹스
+# DUET MIX 보컬 분석: 소절 번갈아·높은 목소리·화음·성량 맞춤·코러스 메꾸기를 처음 켤 때 한 번
+# 재생 중인 소리는 그대로 두고, 끝나면 각 브라우저가 분석값과 화음 트랙만 더 받아 붙인다.
 # ============================
 
-def studio_worker(code, main_url, sub_url, same_song, key_match, harmony):
-    tag = uuid.uuid4().hex[:8]
-    room_dir = os.path.join(DATA_DIR, code)
-    tmp_files = []
+def duet_analyze_worker(code, path):
+    prefix = os.path.splitext(path)[0]
+    harmony, result = f"{prefix}_harmony.mp3", f"{prefix}_analysis.json"
+    made = [harmony, result]
+
+    def report(status, message, **stems):
+        """곡의 분석 상태를 바꾼다. 그사이 곡이 지워졌거나 방이 끝났으면 DuetCancelled"""
+        def fn(room):
+            if path not in room["playlist"]:
+                return None
+            room["track_meta"][path]["analysis"] = {"status": status, "message": message}
+            room["stems"].update(stems)
+            return {}
+        if mutate_room(code, fn) is None:
+            raise DuetCancelled("곡이 없어졌어요")
+
+    def progress(message):
+        report("running", message)
+
     try:
-        set_duet_status(code, "메인 곡 다운로드 중")
-        main_path, main = download_track(main_url, room_dir, f"studiosrc_{tag}_main", attempts=3)
-        tmp_files.append(main_path)
-        if main["cover"]:
-            tmp_files.append(main["cover"])
-        set_duet_status(code, "서브 곡 다운로드 중")
-        sub_path, sub = download_track(sub_url, room_dir, f"studiosrc_{tag}_sub", artwork=False, attempts=3)
-        tmp_files.append(sub_path)
-
-        set_duet_status(code, "스튜디오 대기 중")
-        prefix = f"studio_{tag}"
-        with DUET_LOCK:
-            from duet_studio import build_studio   # torch/demucs/pedalboard 필요
-            man = build_studio(main_path, sub_path, room_dir, prefix,
-                               same_song=same_song, key_match=key_match, harmony=harmony,
-                               title=f"{main['title']} × {sub['title']}",
-                               progress=lambda m: set_duet_status(code, m))
-        manifest_path = os.path.join(room_dir, f"{prefix}.duet")
-        stems = {name: os.path.join(room_dir, name) for name in man["stems"].values()}
-
-        if man["pitch_shift"]:
-            who = "메인" if man["lower"] == "main" else "서브"
-            key_msg = f"{who} +{man['pitch_shift']}반음"
-        else:
-            key_msg = "키 그대로"
-        if not same_song:
-            kind = "다른 노래(박자 맞춤)"
-        elif man["align"].get("auto_different_song"):
-            kind = "같은 노래가 아니라서 박자만 맞춤"
-        else:
-            kind = "같은 노래"
-
-        def fn(room):
-            room["loading_count"] = max(0, room["loading_count"] - 1)
-            room["stems"] = {**room.get("stems", {}), **stems}
-            room["duet_status"] = f"스튜디오 완료: {kind}, {key_msg}, 소절 {man['n_phrases']}개"
-            meta = duet_metadata(main, sub, "듀엣 스튜디오", man["duration"])
-            return append_track(room, manifest_path, meta)
-        mutate_room(code, fn)
-        if main["cover"]:
-            tmp_files.remove(main["cover"])
+        with open(path, encoding="utf-8") as f:
+            plan = json.load(f)
+        room = get_room(code)
+        if not room or path not in room["track_meta"]:
+            raise DuetCancelled("곡이 없어졌어요")
+        songs = room["track_meta"][path]["songs"]
+        import vocal_tools as vt          # torch/demucs 필요
+        from duet_studio import analyze_duet
+        stems = []
+        with DUET_LOCK:                   # GPU 를 많이 써서 한 번에 하나씩
+            for role, song, who in zip(("main", "sub"), songs, ("메인", "서브")):
+                source = os.path.join(os.path.dirname(path), plan["stems"][role])
+                stems.append(vt.separate_song(source, song, progress=progress, label=who))
+                vt.require_vocals(stems[-1], who)
+        analysis = analyze_duet(plan, stems[0]["vocals"], stems[1]["vocals"], harmony, progress=progress)
+        with open(result, "w", encoding="utf-8") as f:
+            json.dump(analysis, f, ensure_ascii=False)
+        report("done", "", **{os.path.basename(p): p for p in made})
+        made.clear()
+    except DuetCancelled:
+        pass
     except Exception as e:
-        print("STUDIO ERROR:", repr(e))
-
-        def fn(room):
-            room["loading_count"] = max(0, room["loading_count"] - 1)
-            room["duet_status"] = f"스튜디오 실패: {e}"
-            return None
-        mutate_room(code, fn)
+        print("DUET ANALYZE ERROR:", repr(e))
+        try:
+            report("failed", str(e) or type(e).__name__)
+        except DuetCancelled:
+            pass
     finally:
-        for f in tmp_files:
+        for f in made:
             try:
                 os.remove(f)
             except OSError:
@@ -951,6 +1076,15 @@ def vocal_duet_worker(code, kind, main_url, sub_url):
         progress("서브 곡 다운로드 중")
         sub_path, sub = download_track(sub_url, room_dir, f"{prefix}_srcsub", artwork=False, attempts=3)
         sources.append(sub_path)
+        progress("두 곡 비교하는 중")
+        from duet import plan_lr_duet
+        base = {}                         # 비교에 쓴 분석을 아래 설정값 계산에 그대로 넘긴다
+        try:
+            base["plan"] = (plan_lr_duet(sub_path, main_path) if kind == "swap"
+                            else plan_lr_duet(main_path, sub_path))
+        except Exception as e:            # 비교를 못 하면 길이만 보고, 분석은 아래에서 다시 시도한다
+            print(f"{label} CHECK ERROR:", repr(e))
+        confirm_duet(code, label, base["plan"]["align"] if base else {}, main, sub)
 
         import vocal_tools as vt          # torch/demucs 필요
         progress("보컬 분리 차례 기다리는 중")
@@ -958,10 +1092,10 @@ def vocal_duet_worker(code, kind, main_url, sub_url):
             ms = vt.separate_song(main_path, song_key(main_url), progress=progress, label="메인")
             ss = vt.separate_song(sub_path, song_key(sub_url), progress=progress, label="서브")
         if kind == "swap":
-            plan = vt.plan_vocal_swap(main_path, sub_path, ms, ss, progress=progress)
+            plan = vt.plan_vocal_swap(main_path, sub_path, ms, ss, progress=progress, **base)
             files = {"backing": ss["accomp"], "vocal": ms["vocals"]}
         else:
-            plan = vt.plan_one_backing(main_path, sub_path, ms, ss, progress=progress)
+            plan = vt.plan_one_backing(main_path, sub_path, ms, ss, progress=progress, **base)
             files = {"main_acc": ms["accomp"], "main_voc": ms["vocals"], "sub_voc": ss["vocals"]}
 
         stems, plan["stems"] = {}, {}
@@ -984,9 +1118,11 @@ def vocal_duet_worker(code, kind, main_url, sub_url):
             room["loading_count"] = max(0, room["loading_count"] - 1)
             room["stems"] = {**room.get("stems", {}), **stems}
             room["duet_status"] = message
-            return append_track(room, manifest_path, duet_metadata(main, sub, label, plan["duration"]))
+            return append_track(room, manifest_path, duet_metadata(main, sub, kind, plan["duration"]))
         if mutate_room(code, fn) is not None:
             made.clear()
+    except DuetCancelled as e:
+        end_cancelled(code, f"{label} ", e)
     except Exception as e:
         print(f"{label} ERROR:", repr(e))
         reason = str(e) or type(e).__name__   # 보컬 없는 곡은 vocal_tools.NoVocalError 의 안내 문구
@@ -1017,7 +1153,7 @@ def _clean_studio_settings(data, cur):
                 out[key] = float(min(hi, max(lo, float(data[key]))))
             except (TypeError, ValueError):
                 pass
-    for key in ("swap", "both", "loud", "chorus"):
+    for key in ("swap", "both", "loud", "chorus", "harmony"):
         if key in data:
             out[key] = bool(data[key])
     if data.get("place") in VOICE_PLACES:
@@ -1160,6 +1296,7 @@ def room_page(code):
         # (같은 방이면 새로고침일 수 있으니 페이지가 뜬 뒤 탭 ID 로 판단)
         if (_page_active(page, now) and page["room"] != code) or (hosted and hosted != code):
             return landing_error(MSG_OTHER_PAGE)
+    member_id()        # 초대 링크로 바로 온 브라우저도 첫 상태 요청 전에 쿠키를 받게
     role = "host" if is_host(code) else "guest"
     return render_template("room.html", code=code, role=role)
 
@@ -1373,11 +1510,16 @@ def api_state(code):
             PAGES[ip] = {"client": client, "room": code, "seen": now}
         if host:
             live["host_seen"] = now
+        # 쿠키가 돌아온 브라우저만 참가자로 등록한다. 쿠키를 저장하지 않는 브라우저는 요청마다 새 사람으로
+        # 보여서, 여기서 등록하면 참가자가 끝없이 늘어난다 (듣기는 되고 목록에만 나오지 않음).
+        returning = "mid" in session
         mid = member_id()
-        me = touch_member(live, mid, host, now)
+        me = {"id": "", "name": "", "named": True, "host": False}
+        if returning:
+            m = touch_member(live, mid, host, now)
+            me = {"id": m["pid"], "name": m["name"], "named": m["named"], "host": m["host"]}
         prune_members(live, now)
         members = members_view(live, mid, now)
-        me = {"id": me["pid"], "name": me["name"], "named": me["named"], "host": me["host"]}
         room = copy.deepcopy(live)
     view = client_view(room)
     view["members"] = members
@@ -1595,34 +1737,37 @@ def api_duet(code):
     if not get_room(code):
         return jsonify({"error": "no room"}), 404
 
+    cancel_duet_confirm(code)
     change_loading(code, +1)
     set_duet_status(code, "시작")
     run_async(duet_worker, code, main_url, sub_url)
     return jsonify({"ok": True})
 
 
-# ============================
-# 듀엣 스튜디오 API
-# ============================
-
-@app.route("/api/studio/<code>", methods=["POST"])
-def api_studio(code):
+@app.route("/api/duet_analyze/<code>", methods=["POST"])
+def api_duet_analyze(code):
+    """DUET MIX 곡 하나의 보컬 분석 시작: {"path"}. 이미 하는 중이거나 끝났으면 다시 하지 않는다."""
     if not is_host(code):
         return jsonify({"error": "host only"}), 403
-    data = request.json or {}
-    main_url, sub_url, error = duet_urls(data)
-    if error:
-        return jsonify({"error": error}), 400
-    key_match = data.get("key_match", "formant")
-    if key_match not in ("formant", "normal", "off"):
-        key_match = "formant"
-    if not get_room(code):
-        return jsonify({"error": "no room"}), 404
+    name = os.path.basename(str((request.json or {}).get("path") or ""))
+    found = []
 
-    change_loading(code, +1)
-    set_duet_status(code, "스튜디오 시작")
-    run_async(studio_worker, code, main_url, sub_url,
-              bool(data.get("same_song", True)), key_match, bool(data.get("harmony", True)))
+    def fn(room):
+        path = next((p for p in room["playlist"] if os.path.basename(p) == name), None)
+        meta = room["track_meta"].get(path) or {}
+        if meta.get("method") != "mix":
+            return None
+        found.append(path)
+        if (meta.get("analysis") or {}).get("status") not in ("running", "done"):
+            meta["analysis"] = {"status": "running", "message": "차례를 기다리는 중"}
+            found.append("start")
+        return {}
+
+    mutate_room(code, fn)
+    if not found:
+        return jsonify({"error": "재생목록에 있는 DUET MIX 곡만 분석할 수 있어요"}), 404
+    if "start" in found:
+        run_async(duet_analyze_worker, code, found[0])
     return jsonify({"ok": True})
 
 
@@ -1634,9 +1779,26 @@ def start_vocal_duet(code, kind):
         return jsonify({"error": error}), 400
     if not get_room(code):
         return jsonify({"error": "no room"}), 404
+    cancel_duet_confirm(code)
     change_loading(code, +1)
     set_duet_status(code, f"{VOCAL_KINDS[kind]['label']} 시작")
     run_async(vocal_duet_worker, code, kind, main_url, sub_url)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/duet_confirm/<code>", methods=["POST"])
+def api_duet_confirm(code):
+    """만들기 전 주의에 대한 호스트의 답: {"id", "proceed": true(그래도 만들기) | false(취소)}"""
+    if not is_host(code):
+        return jsonify({"error": "host only"}), 403
+    data = request.json or {}
+    with ROOM_LOCK:
+        entry = DUET_CONFIRMS.get(code)
+        if not entry or entry["id"] != str(data.get("id") or ""):
+            return jsonify({"error": "이미 끝난 확인이에요"}), 409
+        del DUET_CONFIRMS[code]
+        entry.update(proceed=data.get("proceed") is True, reason="answer")
+        entry["event"].set()
     return jsonify({"ok": True})
 
 
@@ -1677,7 +1839,17 @@ def api_duet_manifest(code):
     path = resolve_file(room, request.args.get("file"))
     if not path or not is_studio_file(path) or not os.path.exists(path):
         return jsonify({"error": "no manifest"}), 404
-    return send_file(path, mimetype="application/json")
+    with open(path, encoding="utf-8") as f:
+        manifest = json.load(f)
+    # 보컬 분석이 끝난 DUET MIX 는 분석값과 화음 트랙을 더해서 준다
+    extra = room["stems"].get(os.path.splitext(os.path.basename(path))[0] + "_analysis.json")
+    if extra:
+        with open(extra, encoding="utf-8") as f:
+            extra = json.load(f)
+        for key in ("stems", "gain"):
+            extra[key] = {**manifest[key], **extra[key]}
+        manifest.update(extra)
+    return jsonify(manifest)
 
 
 # ============================

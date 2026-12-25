@@ -186,7 +186,8 @@ class VocalDuetRoomTest(unittest.TestCase):
         [name] = state["playlist"]
         self.assertTrue(name.endswith(".duet"))
         self.assertEqual(state["track_meta"][name]["title"], "Main × Cover")
-        self.assertIn("VOCAL SWAP", state["track_meta"][name]["artist"])
+        self.assertEqual(state["track_meta"][name]["method"], "swap")
+        self.assertEqual(state["track_meta"][name]["artist"], "테스트")
 
         manifest = self.manifest(name)
         self.assertEqual(manifest["kind"], "swap")
@@ -221,6 +222,7 @@ class VocalDuetRoomTest(unittest.TestCase):
         [name] = state["playlist"]
         manifest = self.manifest(name)
         self.assertEqual(manifest["kind"], "one_backing")
+        self.assertEqual(state["track_meta"][name]["method"], "one_backing")
         bodies = {}
         for role, file in manifest["stems"].items():
             r = self.guest.get(f"/stream/{self.code}?file={file}")
